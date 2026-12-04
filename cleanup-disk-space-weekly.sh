@@ -19,6 +19,16 @@
 #   12. Old Trivy scan artifacts under ~/infra-app/trivy-scan-results/
 #   13. Project logs and Cargo target/ dirs under INFRA_HOME
 #   14. Hermes agent memory backups (~/*-memory-backups)
+#   15. Shell history for root + UID≥1000 (shred then truncate; kill-switch)
+#
+# Shell history shred (default on):
+#   WIPE_SHELL_HISTORY=1              (set 0 to skip)
+#   WIPE_SHELL_HISTORY_PASSES=3       (shred -n passes; then zero + truncate)
+#   Targets: .bash_history .zsh_history .python_history .mysql_history
+#            .node_repl_history .local/share/fish/fish_history
+#   Scope under sudo: root + every UID≥1000 with a real home. Under
+#   --user-space as non-root: current user only. Live shells may rewrite
+#   history on logout; run `history -c` in open sessions if needed.
 #
 # Hermes memory backups (sibling of ~/hermes-agents-app, not inside it):
 #   HERMES_MEMORY_BACKUP_KEEP=30                 (newest snapshots to keep)
@@ -512,6 +522,127 @@ clean_codeql_run_dirs() {
   else
     echo "  Total CodeQL runs removed: ${removed_total}"
   fi
+  echo ""
+}
+
+# Secure-wipe shell history for root + UID≥1000 (or current user if non-root).
+# Uses shred -n N -z then truncate so the file remains with original ownership.
+wipe_shell_history_all_users() {
+  local enabled="${WIPE_SHELL_HISTORY:-1}"
+  local passes="${WIPE_SHELL_HISTORY_PASSES:-3}"
+  local users_scanned=0
+  local files_wiped=0
+  local files_missing=0
+  local files_failed=0
+
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "🗑️  Shell history shred (root + UID≥1000)..."
+
+  if [[ "$enabled" != "1" ]]; then
+    echo "  (skipped — WIPE_SHELL_HISTORY=${enabled})"
+    echo ""
+    return 0
+  fi
+
+  if ! [[ "$passes" =~ ^[1-9][0-9]*$ ]] || [[ "$passes" -gt 32 ]]; then
+    passes=3
+  fi
+
+  local -a homes=()
+  if [[ "${EUID:-0}" -ne 0 ]]; then
+    # --user-space as non-root: only this user's home
+    local me home_me
+    me="$(id -un)"
+    home_me="$(getent passwd "$me" | cut -d: -f6)"
+    if [[ -n "$home_me" && -d "$home_me" ]]; then
+      homes+=("${me}:${home_me}")
+    fi
+  else
+    local line user uid home
+    while IFS=: read -r user _ uid _ _ home _; do
+      [[ -n "$user" && -n "$uid" && -n "$home" ]] || continue
+      if [[ "$user" == "root" || ( "$uid" =~ ^[0-9]+$ && "$uid" -ge 1000 ) ]]; then
+        # Skip nobody-style and non-homes
+        [[ "$home" == "/" || "$home" == /dev/* || "$home" == /nonexistent ]] && continue
+        [[ -d "$home" ]] || continue
+        homes+=("${user}:${home}")
+      fi
+    done < <(getent passwd)
+  fi
+
+  if [[ ${#homes[@]} -eq 0 ]]; then
+    echo "  (no eligible user homes found)"
+    echo ""
+    return 0
+  fi
+
+  local entry user home hist
+  local -a hist_rel=(
+    ".bash_history"
+    ".zsh_history"
+    ".python_history"
+    ".mysql_history"
+    ".node_repl_history"
+    ".local/share/fish/fish_history"
+  )
+
+  shred_one_history_file() {
+    local path="$1"
+    local size
+    size="$(stat -c '%s' "$path" 2>/dev/null || echo 0)"
+    if [[ ! "$size" =~ ^[0-9]+$ ]] || [[ "$size" -eq 0 ]]; then
+      # Empty file: already wiped
+      return 0
+    fi
+    if command -v shred >/dev/null 2>&1; then
+      # -n passes, -z final zero pass; keep inode (no -u) then truncate
+      if shred -n "$passes" -z -- "$path" 2>/dev/null; then
+        : >"$path" || truncate -s 0 -- "$path" 2>/dev/null || return 1
+        return 0
+      fi
+      return 1
+    fi
+    # Weaker fallback: single zero overwrite then truncate
+    if dd if=/dev/zero of="$path" bs=4096 count=$(( (size + 4095) / 4096 )) \
+         conv=notrunc status=none 2>/dev/null; then
+      : >"$path" || truncate -s 0 -- "$path" 2>/dev/null || return 1
+      return 0
+    fi
+    return 1
+  }
+
+  for entry in "${homes[@]}"; do
+    user="${entry%%:*}"
+    home="${entry#*:}"
+    users_scanned=$((users_scanned + 1))
+    echo "  User: ${user} (${home})"
+    for hist in "${hist_rel[@]}"; do
+      local path="${home}/${hist}"
+      if [[ ! -e "$path" ]]; then
+        files_missing=$((files_missing + 1))
+        continue
+      fi
+      if [[ ! -f "$path" || -L "$path" ]]; then
+        echo "    skip (not a regular file): ${hist}"
+        continue
+      fi
+      local before
+      before="$(stat -c '%s' "$path" 2>/dev/null || echo '?')"
+      if shred_one_history_file "$path"; then
+        echo "    shredded ${hist} (${before} bytes → 0)"
+        files_wiped=$((files_wiped + 1))
+      else
+        echo "    failed: ${hist}"
+        files_failed=$((files_failed + 1))
+      fi
+    done
+  done
+
+  echo "  Users scanned: ${users_scanned}; files shredded: ${files_wiped}; missing: ${files_missing}; failed: ${files_failed}"
+  if ! command -v shred >/dev/null 2>&1; then
+    echo "  ⚠ shred(1) not installed — used dd zero-fill fallback (install coreutils shred for stronger wipe)"
+  fi
+  echo "  Note: open shells may rewrite history on logout; run: history -c"
   echo ""
 }
 
@@ -1156,6 +1287,8 @@ clean_codeql_run_dirs "$PROJECT_BASE"
 # done
 # echo ""
 
+wipe_shell_history_all_users
+
 # Show final disk usage
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "📊 Final disk usage:"
@@ -1189,6 +1322,7 @@ echo "  • Project log files truncated (files >100M)"
 echo "  • CodeQL run dirs pruned (>${CODEQL_RUNS_RETENTION_DAYS:-7}d old; keep ${CODEQL_RUNS_KEEP_NEWEST:-3} newest per project)"
 echo "  • Hermes memory backups capped (newest ${HERMES_MEMORY_BACKUP_KEEP:-30}, >${HERMES_MEMORY_BACKUP_RETENTION_DAYS:-90}d, max ${HERMES_MEMORY_BACKUP_MAX_BYTES:-67108864} bytes)"
 echo "  • Cargo target/ directories removed under ${INFRA_HOME}"
+echo "  • Shell history shredded for root + UID≥1000 (or current user if --user-space); WIPE_SHELL_HISTORY=${WIPE_SHELL_HISTORY:-1}"
 echo "  • node_modules cleanup available (uncomment in script)"
 echo ""
 echo "💡 Tip: Run this script regularly to maintain disk space"
@@ -1200,5 +1334,7 @@ echo "💡 Override CodeQL run retention: CODEQL_RUNS_RETENTION_DAYS=14 CODEQL_R
 echo "💡 Override Hermes memory backup cap: HERMES_MEMORY_BACKUP_KEEP=30 HERMES_MEMORY_BACKUP_RETENTION_DAYS=90 HERMES_MEMORY_BACKUP_MAX_BYTES=67108864 sudo $0"
 echo "💡 Override Alma/RHEL dated log retention: VAR_LOG_DATED_RETENTION_DAYS=14 sudo $0"
 echo "💡 Override npm _npx retention: NPM_NPX_RETENTION_DAYS=7 NPM_NPX_KEEP_NEWEST=3 sudo $0"
+echo "💡 Skip shell history shred: WIPE_SHELL_HISTORY=0 sudo $0"
+echo "💡 Shred passes: WIPE_SHELL_HISTORY_PASSES=3 sudo $0"
 echo "💡 User-space only (no sudo): $0 --user-space"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
