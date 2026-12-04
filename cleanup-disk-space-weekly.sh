@@ -525,6 +525,34 @@ clean_codeql_run_dirs() {
   echo ""
 }
 
+# Secure-wipe one history file in place (keep inode/owner/mode).
+# $1=path  $2=shred passes
+shred_one_history_file() {
+  local path="$1"
+  local passes="${2:-3}"
+  local size blocks
+  size="$(stat -c '%s' "$path" 2>/dev/null || echo 0)"
+  if [[ ! "$size" =~ ^[0-9]+$ ]] || [[ "$size" -eq 0 ]]; then
+    return 0
+  fi
+  if command -v shred >/dev/null 2>&1; then
+    # -n passes, -z final zero pass; keep inode (no -u) then truncate
+    if shred -n "$passes" -z -- "$path" 2>/dev/null; then
+      : >"$path" || truncate -s 0 -- "$path" 2>/dev/null || return 1
+      return 0
+    fi
+    return 1
+  fi
+  # Weaker fallback: single zero overwrite then truncate
+  blocks=$(( (size + 4095) / 4096 ))
+  if dd if=/dev/zero of="$path" bs=4096 count="$blocks" \
+       conv=notrunc status=none 2>/dev/null; then
+    : >"$path" || truncate -s 0 -- "$path" 2>/dev/null || return 1
+    return 0
+  fi
+  return 1
+}
+
 # Secure-wipe shell history for root + UID≥1000 (or current user if non-root).
 # Uses shred -n N -z then truncate so the file remains with original ownership.
 wipe_shell_history_all_users() {
@@ -534,49 +562,8 @@ wipe_shell_history_all_users() {
   local files_wiped=0
   local files_missing=0
   local files_failed=0
-
-  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  echo "🗑️  Shell history shred (root + UID≥1000)..."
-
-  if [[ "$enabled" != "1" ]]; then
-    echo "  (skipped — WIPE_SHELL_HISTORY=${enabled})"
-    echo ""
-    return 0
-  fi
-
-  if ! [[ "$passes" =~ ^[1-9][0-9]*$ ]] || [[ "$passes" -gt 32 ]]; then
-    passes=3
-  fi
-
+  local me home_me user uid home entry hist path before
   local -a homes=()
-  if [[ "${EUID:-0}" -ne 0 ]]; then
-    # --user-space as non-root: only this user's home
-    local me home_me
-    me="$(id -un)"
-    home_me="$(getent passwd "$me" | cut -d: -f6)"
-    if [[ -n "$home_me" && -d "$home_me" ]]; then
-      homes+=("${me}:${home_me}")
-    fi
-  else
-    local line user uid home
-    while IFS=: read -r user _ uid _ _ home _; do
-      [[ -n "$user" && -n "$uid" && -n "$home" ]] || continue
-      if [[ "$user" == "root" || ( "$uid" =~ ^[0-9]+$ && "$uid" -ge 1000 ) ]]; then
-        # Skip nobody-style and non-homes
-        [[ "$home" == "/" || "$home" == /dev/* || "$home" == /nonexistent ]] && continue
-        [[ -d "$home" ]] || continue
-        homes+=("${user}:${home}")
-      fi
-    done < <(getent passwd)
-  fi
-
-  if [[ ${#homes[@]} -eq 0 ]]; then
-    echo "  (no eligible user homes found)"
-    echo ""
-    return 0
-  fi
-
-  local entry user home hist
   local -a hist_rel=(
     ".bash_history"
     ".zsh_history"
@@ -586,50 +573,66 @@ wipe_shell_history_all_users() {
     ".local/share/fish/fish_history"
   )
 
-  shred_one_history_file() {
-    local path="$1"
-    local size
-    size="$(stat -c '%s' "$path" 2>/dev/null || echo 0)"
-    if [[ ! "$size" =~ ^[0-9]+$ ]] || [[ "$size" -eq 0 ]]; then
-      # Empty file: already wiped
-      return 0
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "🗑️  Shell history shred (root + UID>=1000)..."
+
+  if [[ "$enabled" != "1" ]]; then
+    echo "  skipped — WIPE_SHELL_HISTORY=${enabled}"
+    echo ""
+    return 0
+  fi
+
+  if ! [[ "$passes" =~ ^[1-9][0-9]*$ ]] || [[ "$passes" -gt 32 ]]; then
+    passes=3
+  fi
+
+  if [[ "${EUID:-0}" -ne 0 ]]; then
+    # --user-space as non-root: only this user's home
+    me="$(id -un)"
+    home_me="$(getent passwd "$me" | cut -d: -f6)"
+    if [[ -n "$home_me" && -d "$home_me" ]]; then
+      homes+=("${me}:${home_me}")
     fi
-    if command -v shred >/dev/null 2>&1; then
-      # -n passes, -z final zero pass; keep inode (no -u) then truncate
-      if shred -n "$passes" -z -- "$path" 2>/dev/null; then
-        : >"$path" || truncate -s 0 -- "$path" 2>/dev/null || return 1
-        return 0
+  else
+    while IFS=: read -r user _ uid _ _ home _; do
+      [[ -n "$user" && -n "$uid" && -n "$home" ]] || continue
+      if [[ "$user" != "root" ]]; then
+        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        [[ "$uid" -ge 1000 ]] || continue
       fi
-      return 1
-    fi
-    # Weaker fallback: single zero overwrite then truncate
-    if dd if=/dev/zero of="$path" bs=4096 count=$(( (size + 4095) / 4096 )) \
-         conv=notrunc status=none 2>/dev/null; then
-      : >"$path" || truncate -s 0 -- "$path" 2>/dev/null || return 1
-      return 0
-    fi
-    return 1
-  }
+      # Skip nobody-style and non-homes (/dev/* = device stubs only)
+      case "$home" in
+        /|/nonexistent|/dev/*) continue ;;
+      esac
+      [[ -d "$home" ]] || continue
+      homes+=("${user}:${home}")
+    done < <(getent passwd)
+  fi
+
+  if [[ ${#homes[@]} -eq 0 ]]; then
+    echo "  no eligible user homes found"
+    echo ""
+    return 0
+  fi
 
   for entry in "${homes[@]}"; do
     user="${entry%%:*}"
     home="${entry#*:}"
     users_scanned=$((users_scanned + 1))
-    echo "  User: ${user} (${home})"
+    echo "  User: ${user} home=${home}"
     for hist in "${hist_rel[@]}"; do
-      local path="${home}/${hist}"
+      path="${home}/${hist}"
       if [[ ! -e "$path" ]]; then
         files_missing=$((files_missing + 1))
         continue
       fi
       if [[ ! -f "$path" || -L "$path" ]]; then
-        echo "    skip (not a regular file): ${hist}"
+        echo "    skip not a regular file: ${hist}"
         continue
       fi
-      local before
       before="$(stat -c '%s' "$path" 2>/dev/null || echo '?')"
-      if shred_one_history_file "$path"; then
-        echo "    shredded ${hist} (${before} bytes → 0)"
+      if shred_one_history_file "$path" "$passes"; then
+        echo "    shredded ${hist} (${before} bytes -> 0)"
         files_wiped=$((files_wiped + 1))
       else
         echo "    failed: ${hist}"
@@ -640,7 +643,7 @@ wipe_shell_history_all_users() {
 
   echo "  Users scanned: ${users_scanned}; files shredded: ${files_wiped}; missing: ${files_missing}; failed: ${files_failed}"
   if ! command -v shred >/dev/null 2>&1; then
-    echo "  ⚠ shred(1) not installed — used dd zero-fill fallback (install coreutils shred for stronger wipe)"
+    echo "  warning: shred(1) not installed — used dd zero-fill fallback"
   fi
   echo "  Note: open shells may rewrite history on logout; run: history -c"
   echo ""
