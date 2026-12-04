@@ -59,9 +59,38 @@ require_root() {
   fi
 }
 
+# Port list from ~/infra-app profile (INFRA_API_PORTS); never hardcode host ports.
+ebpf_api_ports_hint() {
+  local svc port
+  local -a parts=()
+  if declare -p INFRA_API_PORTS &>/dev/null; then
+    for svc in "${!INFRA_API_PORTS[@]}"; do
+      port="${INFRA_API_PORTS[$svc]}"
+      [[ -n "$port" ]] || continue
+      parts+=("${svc}:${port}")
+    done
+  fi
+  if [[ ${#parts[@]} -eq 0 ]]; then
+    printf '%s' "(no INFRA_API_PORTS in ${INFRA_APP_DIR:-infra-app}/infra-env-helper.sh)"
+    return 0
+  fi
+  local out="" p
+  for p in "${parts[@]}"; do
+    [[ -n "$out" ]] && out+=", "
+    out+="$p"
+  done
+  printf '%s' "$out"
+}
+
 cmd_help() {
+  local ports_hint
+  ports_hint="$(ebpf_api_ports_hint)"
   cat <<EOF
 ${BLUE}eBPF diagnostics runbook (Alma host / rootless Podman APIs)${NC}
+
+Host profile: ${INFRA_APP_DIR}/infra-env-helper.sh
+API ports (from profile): ${ports_hint}
+INFRA_USER=${INFRA_USER:-?}  INFRA_HOME=${INFRA_HOME:-?}
 
 Install once:
   sudo ./manage-ebpf-diagnostics.sh install
@@ -70,7 +99,7 @@ Quick baseline (≈30s):
   sudo ./manage-ebpf-diagnostics.sh sample
   sudo ./manage-ebpf-diagnostics.sh sample --seconds 60
 
-When an API on :1443 / :14443 feels slow, as root:
+When a profile API port feels slow, as root:
 
   # Block I/O latency histogram
   ${BCC_TOOLS_DIR}/biolatency 1 10
@@ -95,6 +124,7 @@ Notes:
   • Prefer short runs; leave probes attached only while investigating.
   • Samples append under ${LOG_DIR}/ when run via \`sample\`.
   • Does not replace host-uptime-prep, Trivy, or cert renew.
+  • Machine-specific ports/users/domains live only in ${INFRA_APP_DIR}/ (not this repo).
 EOF
 }
 
@@ -118,6 +148,10 @@ tool_path() {
 
 cmd_status() {
   echo -e "${BLUE}eBPF diagnostics status${NC}"
+  echo ""
+  echo -e "${CYAN}Host profile:${NC} ${INFRA_APP_DIR}/infra-env-helper.sh"
+  echo -e "  INFRA_USER=${INFRA_USER:-?}  INFRA_HOME=${INFRA_HOME:-?}"
+  echo -e "  API ports: $(ebpf_api_ports_hint)"
   echo ""
   echo -e "${CYAN}Packages:${NC}"
   local pkg ok=1
