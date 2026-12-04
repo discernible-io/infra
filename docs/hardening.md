@@ -22,6 +22,7 @@
 - Enforce SSH key authentication, disable password logins, and limit sudo privileges to the minimum required. Apply on each host: `sudo ./harden-server-oneoff.sh` or `sudo ./apply-security-improvements-oneoff.sh` (see `~/infra-app/maintenance-status.md` for state).
 - Enable auditing (auditd or enhanced journald logging) and forward logs to a central collector for tamper resistance.
 - Rotate and archive logs securely, and monitor for suspicious authentication attempts or privilege escalation.
+- Weekly cleanup **shreds shell history** for `root` and UID≥1000 (`cleanup-disk-space-weekly.sh`; override with `WIPE_SHELL_HISTORY=0`). Open interactive shells may rewrite history on logout — run `history -c` in those sessions after a wipe.
 
 ## 7. Monitor Runtime Health and security
 - Expand beyond Fail2ban with resource monitoring (node_exporter, Grafana alerts) and anomaly detection for CPU, memory, and traffic spikes.

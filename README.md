@@ -119,7 +119,7 @@ Most scripts accept `help`. Longer notes and the host software baseline live in 
 | `manage-weekly-maintenance.sh` | `install` \| `enable` \| `disable` \| `status` for OS upgrade, cleanup, and Trivy timers |
 | `install-weekly-maintenance-timers.sh` | Legacy alias for weekly timer install |
 | `upgrade-host-packages-weekly.sh` | Weekly `dnf upgrade` (`--check` / `--security-only` / `--reboot-if-needed`) |
-| `cleanup-disk-space-weekly.sh` | Clean journals, caches, optional Podman prune, old Trivy artifacts |
+| `cleanup-disk-space-weekly.sh` | Clean journals, caches, Podman prune, Trivy artifacts; shred shell history (root + UID≥1000; `WIPE_SHELL_HISTORY=0` skips) |
 | `scan-containers-vulnerabilities-weekly.sh` | Trivy image/fs scans; reports under `~/infra-app/trivy-scan-results/` |
 | `host-uptime-prep.sh` | Hourly host health signals (`init`, `enable-permanent`, `status`, `report`) |
 | `enable-rootless-podman-helper.sh` | Linger + `podman.socket` for rootless Podman |
