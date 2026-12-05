@@ -94,7 +94,20 @@ Each host profile must:
 
 1. Assume `INFRA_REPO` is already set by the loader.
 2. Define host arrays (`INFRA_CERT_DOMAINS`, `INFRA_APP_DOMAINS`, `INFRA_API_PORTS`, …).
-3. End with `source "${INFRA_REPO}/infra-env-helper-shared.sh"`.
+3. Put machine-specific knobs here (cleanup retention, monitor lists, forwards, …) —
+   not in the shared `~/infra` scripts.
+4. End with `source "${INFRA_REPO}/infra-env-helper-shared.sh"`.
+
+Optional weekly cleanup overrides (defaults in `infra-env-helper-shared.sh`;
+used by `cleanup-disk-space-weekly.sh`):
+
+```bash
+HERMES_TMP_WORKDIR_RETENTION_DAYS=3   # /tmp/hermes-agent-* (0 = force)
+VAR_TMP_BUILDAH_RETENTION_DAYS=2      # /var/tmp/buildah*
+VAR_TMP_DNF_RETENTION_DAYS=3          # /var/tmp/dnf-*
+TRIVY_CACHE_DB_RETENTION_DAYS=30      # ~/.cache/trivy/db
+TRIVY_CACHE_FANAL_RETENTION_DAYS=14   # ~/.cache/trivy/fanal
+```
 
 Per-service secrets stay in each `~/<service>-app/` (`secrets/secrets.env`,
 `env.local`, etc.) — not in `infra-app`.
@@ -702,6 +715,13 @@ INFRA_MONITOR_SERVICES=(
 )
 INFRA_CERT_EMAIL="${INFRA_CERT_EMAIL:-admin@dihola.io}"
 INFRA_API_SCAN_LOGPATH="${INFRA_API_SCAN_LOGPATH:-/var/log/signportal/api.log}"
+
+# Weekly disk cleanup — host knobs (Hermes /tmp, Buildah /var/tmp, Trivy cache).
+HERMES_TMP_WORKDIR_RETENTION_DAYS="${HERMES_TMP_WORKDIR_RETENTION_DAYS:-3}"
+VAR_TMP_BUILDAH_RETENTION_DAYS="${VAR_TMP_BUILDAH_RETENTION_DAYS:-2}"
+VAR_TMP_DNF_RETENTION_DAYS="${VAR_TMP_DNF_RETENTION_DAYS:-3}"
+TRIVY_CACHE_DB_RETENTION_DAYS="${TRIVY_CACHE_DB_RETENTION_DAYS:-30}"
+TRIVY_CACHE_FANAL_RETENTION_DAYS="${TRIVY_CACHE_FANAL_RETENTION_DAYS:-14}"
 
 # shellcheck source=/dev/null
 source "${INFRA_REPO}/infra-env-helper-shared.sh"

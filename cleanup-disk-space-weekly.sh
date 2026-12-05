@@ -20,6 +20,22 @@
 #   13. Project logs and Cargo target/ dirs under INFRA_HOME
 #   14. Hermes agent memory backups (~/*-memory-backups)
 #   15. Shell history for root + UID≥1000 (shred then truncate; kill-switch)
+#   16. /tmp hermes-agent-* workdirs (PR/catalog clone leftovers)
+#   17. /var/tmp Buildah + dnf leftovers (not covered by /tmp vacuum)
+#   18. INFRA_USER ~/.cache/trivy (vuln DB + fanal scan cache)
+#
+# Hermes /tmp, /var/tmp Buildah+dnf, Trivy cache — host knobs live in
+#   ${INFRA_APP_DIR}/infra-env-helper.sh (defaults: infra-env-helper-shared.sh).
+#   HERMES_TMP_WORKDIR_RETENTION_DAYS    (/tmp/hermes-agent-*; 0 = force)
+#   HERMES_TMP_WORKDIR_DIR               (optional parent; default /tmp)
+#   VAR_TMP_BUILDAH_RETENTION_DAYS       (/var/tmp/buildah*; 0 = force)
+#   VAR_TMP_DNF_RETENTION_DAYS           (/var/tmp/dnf-*; 0 = force)
+#   VAR_TMP_CLEAN_DIR                    (optional; default /var/tmp)
+#   TRIVY_CACHE_DIR                      (optional; default INFRA_HOME/.cache/trivy)
+#   TRIVY_CACHE_DB_RETENTION_DAYS        (~/.cache/trivy/db; 0 = force)
+#   TRIVY_CACHE_FANAL_RETENTION_DAYS     (~/.cache/trivy/fanal; 0 = force)
+#   One-shot env overrides still win for a single run. Persistent per-host
+#   values belong in infra-app, not in this script.
 #
 # Shell history shred (default on):
 #   WIPE_SHELL_HISTORY=1              (set 0 to skip)
@@ -649,6 +665,293 @@ wipe_shell_history_all_users() {
   echo ""
 }
 
+# Age of newest file under $1 in whole days (empty dir => blank).
+newest_file_age_days() {
+  local dir="$1"
+  local newest=""
+  newest="$(find "$dir" -type f -printf '%T@\n' 2>/dev/null | sort -nr | head -1 || true)"
+  if [[ -z "$newest" ]]; then
+    return 0
+  fi
+  awk -v ts="$newest" 'BEGIN {
+    now = systime();
+    age = int((now - ts) / 86400);
+    if (age < 0) age = 0;
+    print age
+  }'
+}
+
+# True if $1 should be reclaimed: retention 0 = always; else age > days; empty = reclaim.
+# $1=dir  $2=retention_days  $3=out var for age label (optional name)
+exceeds_day_retention() {
+  local dir="$1"
+  local days="$2"
+  local age
+  age="$(newest_file_age_days "$dir")"
+  if [[ -n "${3:-}" ]]; then
+    printf -v "$3" '%s' "${age:-unknown}"
+  fi
+  if [[ "$days" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ -z "$age" ]]; then
+    return 0
+  fi
+  [[ "$age" -gt "$days" ]]
+}
+
+# Emit find -print0 matches for $1 mindepth1 maxdepth1 with optional name/mtime.
+# Retention 0 skips -mtime (force reclaim all matches). Args after dir: find predicates…
+find_aged_entries() {
+  local root="$1"
+  local days="$2"
+  shift 2
+  if [[ "$days" -eq 0 ]]; then
+    find "$root" -mindepth 1 -maxdepth 1 "$@" -print0 2>/dev/null
+  else
+    find "$root" -mindepth 1 -maxdepth 1 "$@" -mtime "+${days}" -print0 2>/dev/null
+  fi
+}
+
+# Age out /tmp/hermes-agent-* clone/workdir trees (PR review, catalog, etc.).
+# The generic /tmp file atime+7 sweep does not remove these directory trees.
+clean_hermes_tmp_workdirs() {
+  local tmp_dir="${HERMES_TMP_WORKDIR_DIR:-/tmp}"
+  local retention_days="${HERMES_TMP_WORKDIR_RETENTION_DAYS:-3}"
+  local removed=0
+
+  [[ "$retention_days" =~ ^[0-9]+$ ]] || retention_days=3
+
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [[ ! -d "$tmp_dir" ]]; then
+    echo "ℹ️  No Hermes tmp parent at ${tmp_dir}, skipping..."
+    echo ""
+    return 0
+  fi
+
+  echo "📋 Hermes /tmp workdirs before cleanup:"
+  local found=0
+  local entry
+  while IFS= read -r -d '' entry; do
+    found=1
+    du_sh "$entry"
+  done < <(
+    find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -name 'hermes-agent-*' -print0 2>/dev/null
+  )
+  if [[ "$found" -eq 0 ]]; then
+    echo "  (none found)"
+    echo ""
+    return 0
+  fi
+  echo ""
+
+  if [[ "$retention_days" -eq 0 ]]; then
+    echo "🗑️  Cleaning all /tmp/hermes-agent-* (retention 0 = force)..."
+  else
+    echo "🗑️  Cleaning /tmp/hermes-agent-* older than ${retention_days} day(s)..."
+  fi
+  while IFS= read -r -d '' entry; do
+    local entry_size
+    entry_size="$(du -sh "$entry" 2>/dev/null | cut -f1 || echo '?')"
+    echo "  Removing (${entry_size}): $(basename "$entry")"
+    rm -rf "$entry" && removed=$((removed + 1)) || \
+      echo "  (failed to remove $entry)"
+  done < <(find_aged_entries "$tmp_dir" "$retention_days" -type d -name 'hermes-agent-*')
+  echo "  Removed ${removed} hermes-agent workdir(s)"
+  echo ""
+
+  echo "📋 Hermes /tmp workdirs after cleanup:"
+  found=0
+  while IFS= read -r -d '' entry; do
+    found=1
+    du_sh "$entry"
+  done < <(
+    find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -name 'hermes-agent-*' -print0 2>/dev/null
+  )
+  if [[ "$found" -eq 0 ]]; then
+    echo "  (none remaining)"
+  fi
+  echo ""
+}
+
+# Age out Buildah working dirs and leftover dnf-* under /var/tmp.
+# Podman/Buildah prune does not reclaim these; /tmp vacuum never looks here.
+clean_var_tmp_build_leftovers() {
+  local var_tmp="${VAR_TMP_CLEAN_DIR:-/var/tmp}"
+  local buildah_days="${VAR_TMP_BUILDAH_RETENTION_DAYS:-2}"
+  local dnf_days="${VAR_TMP_DNF_RETENTION_DAYS:-3}"
+  local removed=0
+
+  [[ "$buildah_days" =~ ^[0-9]+$ ]] || buildah_days=2
+  [[ "$dnf_days" =~ ^[0-9]+$ ]] || dnf_days=3
+
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [[ ! -d "$var_tmp" ]]; then
+    echo "ℹ️  No ${var_tmp}, skipping Buildah/dnf leftover cleanup..."
+    echo ""
+    return 0
+  fi
+
+  echo "📋 /var/tmp Buildah + dnf leftovers before cleanup:"
+  local found=0
+  local entry
+  while IFS= read -r -d '' entry; do
+    found=1
+    du_sh "$entry"
+  done < <(
+    find "$var_tmp" -mindepth 1 -maxdepth 1 \( \
+        -name 'buildah*' -o -name 'dnf-*' \
+      \) \( -type d -o -type f \) -print0 2>/dev/null
+  )
+  if [[ "$found" -eq 0 ]]; then
+    echo "  (none found)"
+    echo ""
+    return 0
+  fi
+  echo ""
+
+  if [[ "$buildah_days" -eq 0 ]]; then
+    echo "🗑️  Cleaning all /var/tmp/buildah* (retention 0 = force)..."
+  else
+    echo "🗑️  Cleaning /var/tmp/buildah* older than ${buildah_days} day(s)..."
+  fi
+  while IFS= read -r -d '' entry; do
+    local entry_size
+    entry_size="$(du -sh "$entry" 2>/dev/null | cut -f1 || echo '?')"
+    echo "  Removing (${entry_size}): $(basename "$entry")"
+    rm -rf "$entry" && removed=$((removed + 1)) || \
+      echo "  (failed to remove $entry)"
+  done < <(find_aged_entries "$var_tmp" "$buildah_days" -name 'buildah*' \( -type d -o -type f \))
+
+  if [[ "$dnf_days" -eq 0 ]]; then
+    echo "🗑️  Cleaning all /var/tmp/dnf-* (retention 0 = force)..."
+  else
+    echo "🗑️  Cleaning /var/tmp/dnf-* older than ${dnf_days} day(s)..."
+  fi
+  while IFS= read -r -d '' entry; do
+    local entry_size
+    entry_size="$(du -sh "$entry" 2>/dev/null | cut -f1 || echo '?')"
+    echo "  Removing (${entry_size}): $(basename "$entry")"
+    rm -rf "$entry" && removed=$((removed + 1)) || \
+      echo "  (failed to remove $entry)"
+  done < <(find_aged_entries "$var_tmp" "$dnf_days" -name 'dnf-*' \( -type d -o -type f \))
+  echo "  Removed ${removed} /var/tmp leftover(s)"
+  echo ""
+
+  echo "📋 /var/tmp Buildah + dnf leftovers after cleanup:"
+  found=0
+  while IFS= read -r -d '' entry; do
+    found=1
+    du_sh "$entry"
+  done < <(
+    find "$var_tmp" -mindepth 1 -maxdepth 1 \( \
+        -name 'buildah*' -o -name 'dnf-*' \
+      \) \( -type d -o -type f \) -print0 2>/dev/null
+  )
+  if [[ "$found" -eq 0 ]]; then
+    echo "  (none remaining)"
+  fi
+  echo ""
+}
+
+# Age out INFRA_USER Trivy download cache (~/.cache/trivy db + fanal).
+# Distinct from scan-results under infra-app; this is the multi-GB vuln DB.
+clean_trivy_cache() {
+  local cache_dir="${TRIVY_CACHE_DIR:-$(infra_user_home)/.cache/trivy}"
+  local db_days="${TRIVY_CACHE_DB_RETENTION_DAYS:-30}"
+  local fanal_days="${TRIVY_CACHE_FANAL_RETENTION_DAYS:-14}"
+  local removed=0
+  local age_label=""
+
+  [[ "$db_days" =~ ^[0-9]+$ ]] || db_days=30
+  [[ "$fanal_days" =~ ^[0-9]+$ ]] || fanal_days=14
+
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [[ ! -d "$cache_dir" ]]; then
+    echo "ℹ️  No Trivy cache at ${cache_dir}, skipping..."
+    echo ""
+    return 0
+  fi
+
+  echo "📋 Trivy cache before cleanup (${INFRA_USER}):"
+  du_sh "$cache_dir"
+  [[ -d "${cache_dir}/db" ]] && du_sh "${cache_dir}/db"
+  [[ -d "${cache_dir}/fanal" ]] && du_sh "${cache_dir}/fanal"
+  echo "  Retention: db >${db_days}d (0=force), fanal >${fanal_days}d (0=force)"
+  echo ""
+
+  # Drop vuln DB when unused beyond retention (or retention 0 = force).
+  if [[ -d "${cache_dir}/db" ]]; then
+    age_label=""
+    if exceeds_day_retention "${cache_dir}/db" "$db_days" age_label; then
+      local db_size
+      db_size="$(du -sh "${cache_dir}/db" 2>/dev/null | cut -f1 || echo '?')"
+      echo "🗑️  Removing Trivy vuln DB (${db_size}; age ${age_label}d, retention ${db_days}d)..."
+      if run_as_infra_user bash -lc "command -v trivy >/dev/null && trivy clean --vuln-db --cache-dir $(printf '%q' "$cache_dir")" 2>/dev/null; then
+        echo "  Cleared via trivy clean --vuln-db"
+        removed=$((removed + 1))
+      else
+        rm -rf "${cache_dir}/db" && removed=$((removed + 1)) || \
+          echo "  (failed to remove ${cache_dir}/db)"
+      fi
+    else
+      echo "ℹ️  Trivy vuln DB within retention (${age_label}d ≤ ${db_days}d), keeping..."
+    fi
+  fi
+
+  # Drop fanal scan-cache when unused beyond retention (or retention 0 = force).
+  if [[ -d "${cache_dir}/fanal" ]]; then
+    age_label=""
+    if exceeds_day_retention "${cache_dir}/fanal" "$fanal_days" age_label; then
+      local fanal_size
+      fanal_size="$(du -sh "${cache_dir}/fanal" 2>/dev/null | cut -f1 || echo '?')"
+      echo "🗑️  Removing Trivy fanal scan-cache (${fanal_size}; age ${age_label}d, retention ${fanal_days}d)..."
+      if run_as_infra_user bash -lc "command -v trivy >/dev/null && trivy clean --scan-cache --cache-dir $(printf '%q' "$cache_dir")" 2>/dev/null; then
+        echo "  Cleared via trivy clean --scan-cache"
+        removed=$((removed + 1))
+      else
+        rm -rf "${cache_dir}/fanal" && removed=$((removed + 1)) || \
+          echo "  (failed to remove ${cache_dir}/fanal)"
+      fi
+    else
+      echo "ℹ️  Trivy fanal within retention (${age_label}d ≤ ${fanal_days}d), keeping..."
+    fi
+  fi
+
+  # Drop any other top-level cache entries aged beyond the stricter of the two.
+  local other_days="$fanal_days"
+  if [[ "$db_days" -lt "$other_days" ]]; then
+    other_days="$db_days"
+  fi
+  while IFS= read -r -d '' entry; do
+    local base
+    base="$(basename "$entry")"
+    case "$base" in
+      db|fanal) continue ;;
+    esac
+    local entry_size
+    entry_size="$(du -sh "$entry" 2>/dev/null | cut -f1 || echo '?')"
+    echo "🗑️  Removing aged Trivy cache entry (${entry_size}): ${base}"
+    rm -rf "$entry" && removed=$((removed + 1)) || \
+      echo "  (failed to remove $entry)"
+  done < <(find_aged_entries "$cache_dir" "$other_days" \( -type d -o -type f \))
+
+  if [[ "$removed" -eq 0 ]]; then
+    echo "  (no Trivy cache entries pruned)"
+  else
+    echo "  Pruned ${removed} Trivy cache component(s)"
+  fi
+  echo ""
+
+  echo "📋 Trivy cache after cleanup:"
+  if [[ -d "$cache_dir" ]]; then
+    du_sh "$cache_dir"
+  else
+    echo "  (directory removed / absent)"
+  fi
+  echo ""
+}
+
 # Cap Hermes memory snapshots so ~/hermes-agents-app-memory-backups cannot grow
 # without a bound. Always keeps the newest snapshot and the LATEST target.
 clean_hermes_memory_backups() {
@@ -1031,6 +1334,12 @@ fi
 # Bun compiled-binary native leaks — not aged out by atime+7 (OpenCode, hunk, etc.)
 clean_bun_tmp_native_leaks /tmp
 
+# Hermes agent PR/catalog clone trees under /tmp — directory trees, not files.
+clean_hermes_tmp_workdirs
+
+# Buildah/dnf leftovers live in /var/tmp; /tmp vacuum never sees them.
+clean_var_tmp_build_leftovers
+
 # Cursor agent sandbox cache (cargo-target + npm under /tmp) — not aged by atime+7
 # because top-level dirs stay "recent" while holding multi-GB rebuildable trees.
 CURSOR_SANDBOX_CACHE_DIR="${CURSOR_SANDBOX_CACHE_DIR:-/tmp/cursor-sandbox-cache}"
@@ -1244,6 +1553,9 @@ else
   echo ""
 fi
 
+# Trivy download cache (vuln DB + fanal) under INFRA_HOME/.cache/trivy
+clean_trivy_cache
+
 clean_hermes_memory_backups
 
 # Clean project-specific directories under INFRA_HOME (not root's $HOME)
@@ -1314,6 +1626,8 @@ else
   echo "  • /tmp temporary files cleaned"
 fi
 echo "  • Bun /tmp native-library leaks pruned (retention ${BUN_TMP_NATIVE_RETENTION_MINUTES:-60}m, keep ${BUN_TMP_NATIVE_KEEP_NEWEST:-5} newest)"
+echo "  • /tmp/hermes-agent-* workdirs older than ${HERMES_TMP_WORKDIR_RETENTION_DAYS:-3}d removed"
+echo "  • /var/tmp Buildah leftovers >${VAR_TMP_BUILDAH_RETENTION_DAYS:-2}d and dnf-* >${VAR_TMP_DNF_RETENTION_DAYS:-3}d removed"
 echo "  • Cursor /tmp/cursor-sandbox-cache pruned (cargo-target + entries older than ${CURSOR_SANDBOX_CACHE_RETENTION_DAYS:-3}d)"
 echo "  • Cursor ~/.cursor-server bins kept newest ${CURSOR_SERVER_BIN_KEEP_NEWEST:-2}; agent-cli versions kept newest ${CURSOR_AGENT_VERSIONS_KEEP_NEWEST:-2}"
 echo "  • Cursor server logs >${CURSOR_SERVER_LOGS_RETENTION_DAYS:-7}d and ~/.cursor/projects/tmp-* >${CURSOR_PROJECT_TMP_RETENTION_DAYS:-3}d pruned"
@@ -1321,6 +1635,7 @@ echo "  • ${INFRA_USER} Cargo/rustup tmp cleaned (INFRA_HOME, not root \$HOME)
 echo "  • ${INFRA_USER} npm _cacache cleaned; _npx aged >${NPM_NPX_RETENTION_DAYS:-14}d / keep newest ${NPM_NPX_KEEP_NEWEST:-5}"
 echo "  • Podman Buildah Storage containers pruned (--build, then --external separately), then unused images / build-cache / stopped containers"
 echo "  • Trivy scan artifacts older than ${TRIVY_RESULTS_RETENTION_DAYS:-28} days removed"
+echo "  • Trivy cache pruned (db >${TRIVY_CACHE_DB_RETENTION_DAYS:-30}d, fanal >${TRIVY_CACHE_FANAL_RETENTION_DAYS:-14}d)"
 echo "  • Project log files truncated (files >100M)"
 echo "  • CodeQL run dirs pruned (>${CODEQL_RUNS_RETENTION_DAYS:-7}d old; keep ${CODEQL_RUNS_KEEP_NEWEST:-3} newest per project)"
 echo "  • Hermes memory backups capped (newest ${HERMES_MEMORY_BACKUP_KEEP:-30}, >${HERMES_MEMORY_BACKUP_RETENTION_DAYS:-90}d, max ${HERMES_MEMORY_BACKUP_MAX_BYTES:-67108864} bytes)"
@@ -1330,6 +1645,10 @@ echo "  • node_modules cleanup available (uncomment in script)"
 echo ""
 echo "💡 Tip: Run this script regularly to maintain disk space"
 echo "💡 Override Trivy retention: TRIVY_RESULTS_RETENTION_DAYS=14 sudo $0"
+echo "💡 Persistent host cleanup knobs: ${INFRA_APP_DIR}/infra-env-helper.sh (Hermes /tmp, /var/tmp Buildah+dnf, Trivy cache)"
+echo "💡 One-shot Trivy cache retention: TRIVY_CACHE_DB_RETENTION_DAYS=14 TRIVY_CACHE_FANAL_RETENTION_DAYS=7 sudo $0"
+echo "💡 One-shot Hermes /tmp workdir retention: HERMES_TMP_WORKDIR_RETENTION_DAYS=1 sudo $0"
+echo "💡 One-shot /var/tmp leftovers: VAR_TMP_BUILDAH_RETENTION_DAYS=1 VAR_TMP_DNF_RETENTION_DAYS=1 sudo $0"
 echo "💡 Override Cursor sandbox retention: CURSOR_SANDBOX_CACHE_RETENTION_DAYS=7 sudo $0"
 echo "💡 Override Cursor server/agent keep: CURSOR_SERVER_BIN_KEEP_NEWEST=1 CURSOR_AGENT_VERSIONS_KEEP_NEWEST=1 sudo $0"
 echo "💡 Override Bun /tmp leak retention: BUN_TMP_NATIVE_RETENTION_MINUTES=30 BUN_TMP_NATIVE_KEEP_NEWEST=10 sudo $0"

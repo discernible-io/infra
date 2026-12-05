@@ -18,6 +18,15 @@ fi
 INFRA_OUTPUT_DIR="${INFRA_OUTPUT_DIR:-$INFRA_APP_DIR}"
 INFRA_TRIVY_RESULTS_DIR="${INFRA_TRIVY_RESULTS_DIR:-${INFRA_OUTPUT_DIR}/trivy-scan-results}"
 
+# Weekly disk cleanup defaults (cleanup-disk-space-weekly.sh). Override in
+# ~/infra-app/infra-env-helper.sh when a host needs different retention.
+# Retention 0 = force-clear that target on the next run.
+HERMES_TMP_WORKDIR_RETENTION_DAYS="${HERMES_TMP_WORKDIR_RETENTION_DAYS:-3}"
+VAR_TMP_BUILDAH_RETENTION_DAYS="${VAR_TMP_BUILDAH_RETENTION_DAYS:-2}"
+VAR_TMP_DNF_RETENTION_DAYS="${VAR_TMP_DNF_RETENTION_DAYS:-3}"
+TRIVY_CACHE_DB_RETENTION_DAYS="${TRIVY_CACHE_DB_RETENTION_DAYS:-30}"
+TRIVY_CACHE_FANAL_RETENTION_DAYS="${TRIVY_CACHE_FANAL_RETENTION_DAYS:-14}"
+
 # :=() does not create a real array; plain assignment is required for set -u callers.
 infra_ensure_array() {
   local name="$1"
