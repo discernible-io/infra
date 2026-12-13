@@ -116,11 +116,12 @@ Most scripts accept `help`. Longer notes and the host software baseline live in 
 
 | Script | What it does |
 |--------|----------------|
-| `manage-weekly-maintenance.sh` | `install` \| `enable` \| `disable` \| `status` for OS upgrade, cleanup, and Trivy timers |
+| `manage-weekly-maintenance.sh` | `install` \| `enable` \| `disable` \| `status` for OS upgrade, cleanup, Trivy, monitoring-image, and OpenCode/Zed timers |
 | `install-weekly-maintenance-timers.sh` | Legacy alias for weekly timer install |
 | `upgrade-host-packages-weekly.sh` | Weekly `dnf upgrade` (`--check` / `--security-only` / `--reboot-if-needed`) |
 | `cleanup-disk-space-weekly.sh` | Clean journals, caches, Podman prune, Trivy artifacts; shred shell history (root + UID≥1000; `WIPE_SHELL_HISTORY=0` skips) |
 | `scan-containers-vulnerabilities-weekly.sh` | Trivy image/fs scans; reports under `~/infra-app/trivy-scan-results/` |
+| `sync-opencode-client-weekly.sh` | Sync OpenCode + Zed ACP with idempotent auth reconciliation (switch only when needed, no unattended logins, opt-in obsolete-credential cleanup); `--mode opencode\|zed\|cursor` persists a weekly-safe mode switch; `--check` / `--status` |
 | `host-uptime-prep.sh` | Hourly host health signals (`init`, `enable-permanent`, `status`, `report`) |
 | `enable-rootless-podman-helper.sh` | Linger + `podman.socket` for rootless Podman |
 | `enable-podman-boot-autostart.sh` | Podman autostart on reboot for `INFRA_USER` |

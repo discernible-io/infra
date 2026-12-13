@@ -109,6 +109,42 @@ TRIVY_CACHE_DB_RETENTION_DAYS=30      # ~/.cache/trivy/db
 TRIVY_CACHE_FANAL_RETENTION_DAYS=14   # ~/.cache/trivy/fanal
 ```
 
+Optional OpenCode + Zed client overrides (defaults in `infra-env-helper-shared.sh`;
+used by `sync-opencode-client-weekly.sh`):
+
+```bash
+OPENCODE_DEFAULT_MODEL=opencode/glm-5.3     # must exist in `opencode models`
+OPENCODE_AUTH_LABEL=my-workspace    # expected active OpenCode credential
+OPENCODE_OBSOLETE_AUTH_LABELS="Old label"  # comma-separated; cleanup is opt-in
+OPENCODE_PRUNE_OBSOLETE_AUTH=0      # 1 = remove obsolete labels when safely replaceable
+OPENCODE_ENABLED_PROVIDERS="opencode"  # opencode-mode allowlist (add extra providers if needed)
+CURSOR_DEFAULT_MODEL=               # optional cursor-mode model, e.g. cursor/composer-2.5
+CURSOR_ENABLED_PROVIDERS="cursor"   # cursor-mode allowlist
+OPENCODE_UPGRADE=1                  # run `opencode upgrade` during the weekly sync
+OPENCODE_ZED_PRUNE_CURSOR=1         # remove Cursor ACP entries in opencode mode
+OPENCODE_ZED_ACP_PRINT_LOGS=1
+OPENCODE_CLI_TIMEOUT=60             # per-command guard (unattended runs cannot hang)
+```
+
+The weekly sync reconciles OpenCode authentication idempotently: it verifies the
+configured credential exists and is authenticated, reads the *active* credential
+from the OpenCode DB (read-only — a stored credential is not necessarily active),
+and runs `opencode auth switch opencode <label>` only when another credential is
+active. It never initiates an interactive login — a missing or invalid credential
+is reported as an actionable warning instead. `OPENCODE_OBSOLETE_AUTH_LABELS`
+with `OPENCODE_PRUNE_OBSOLETE_AUTH=1` enables removal of obsolete credentials
+(`opencode auth logout opencode <label>`); removal only happens while the
+configured credential is verified authenticated and active, never touches Cursor
+or other integrations, and only removes the local stored credential (OpenCode
+Console workspaces and balances are unaffected).
+
+Switch modes with `./sync-opencode-client-weekly.sh --mode opencode` (alias `zed`)
+or `./sync-opencode-client-weekly.sh --mode cursor`. The choice is persisted in
+`~/infra-app/opencode-sync/mode`, and the weekly timer follows it. `opencode` mode
+keeps the Cursor credential stored but denies the Cursor provider/plugin; `cursor`
+mode configures the Cursor-only OpenCode provider and removes the managed OpenCode
+ACP entry from Zed so you can use the Cursor app directly.
+
 Per-service secrets stay in each `~/<service>-app/` (`secrets/secrets.env`,
 `env.local`, etc.) — not in `infra-app`.
 

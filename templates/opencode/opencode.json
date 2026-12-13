@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "enabled_providers": ["opencode"],
+  "plugins": ["-cursor-opencode-provider"],
+  "policies": [
+    { "action": "provider.use", "resource": "cursor", "effect": "deny" },
+    { "action": "plugin.use", "resource": "cursor-opencode-provider", "effect": "deny" },
+    { "action": "integration.connect", "resource": "cursor", "effect": "deny" },
+    { "action": "integration.use", "resource": "cursor", "effect": "deny" }
+  ]
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run OpenCode + Zed client config sync weekly
+Documentation=file://__INFRA_REPO__/docs/readme.md
+
+[Timer]
+OnCalendar=Sun *-*-* 06:00:00
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

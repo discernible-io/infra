@@ -65,7 +65,8 @@ Prefer **`manage-weekly-maintenance.sh`** (`install` | `enable` | `disable` | `s
 | `fix-audit-rules-oneoff.sh` | Repair audit watch rules when secrets paths moved or are missing. |
 | `configure-host-firewall-oneoff.sh` | Restrict inbound TCP to admin + public ports from `~/infra-app/infra-env-helper.sh`. Use **`sudo ./configure-host-firewall-oneoff.sh enable permanent`**; verify with **`sudo … status`** (non-root cannot read iptables). |
 | `configure-port-forwarding-oneoff.sh` | iptables 443→`INFRA_PORT_FORWARD_DEST` REDIRECT; `infra-port-forward-restore.sh` re-applies after reboot when installed permanent. |
-| `manage-weekly-maintenance.sh` | `install` \| `enable` \| `disable` \| `status` for OS upgrade + cleanup + Trivy + monitoring-image weekly timers. |
+| `manage-weekly-maintenance.sh` | `install` \| `enable` \| `disable` \| `status` for OS upgrade + cleanup + Trivy + monitoring-image + OpenCode/Zed weekly timers. |
+| `sync-opencode-client-weekly.sh` | Sync `~/.config/opencode/opencode.json` (OpenCode account/API, not Cursor) and Zed ACP; `--mode opencode\|zed\|cursor` persists a weekly-safe switch; idempotent auth reconciliation (switch only when needed, no unattended logins, opt-in obsolete-credential cleanup); optional `OPENCODE_DEFAULT_MODEL` / `OPENCODE_AUTH_LABEL` in `~/infra-app/`. |
 | `upgrade-host-packages-weekly.sh` | Manual / timer: `--check`, `--security-only`, `--reboot-if-needed`. |
 | `update-monitoring-images-weekly.sh` | Manual / timer: rebuild Grafana/Loki when images ≥ 3d old; `--check` / `--force`. |
 | `manage-monitoring-pods.sh` | `install`, `enable`, `disable`, or `status` for pod monitoring. |

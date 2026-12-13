@@ -32,9 +32,11 @@ CLEANUP_SERVICE="cleanup-disk-space-weekly.service"
 CLEANUP_TIMER="cleanup-disk-space-weekly.timer"
 MONITORING_UPDATE_SERVICE="update-monitoring-images-weekly.service"
 MONITORING_UPDATE_TIMER="update-monitoring-images-weekly.timer"
+OPENCODE_SYNC_SERVICE="sync-opencode-client-weekly.service"
+OPENCODE_SYNC_TIMER="sync-opencode-client-weekly.timer"
 
-WEEKLY_TIMERS=("$UPGRADE_TIMER" "$CLEANUP_TIMER" "$SCAN_TIMER" "$MONITORING_UPDATE_TIMER")
-WEEKLY_SERVICES=("$UPGRADE_SERVICE" "$CLEANUP_SERVICE" "$SCAN_SERVICE" "$MONITORING_UPDATE_SERVICE")
+WEEKLY_TIMERS=("$UPGRADE_TIMER" "$CLEANUP_TIMER" "$SCAN_TIMER" "$MONITORING_UPDATE_TIMER" "$OPENCODE_SYNC_TIMER")
+WEEKLY_SERVICES=("$UPGRADE_SERVICE" "$CLEANUP_SERVICE" "$SCAN_SERVICE" "$MONITORING_UPDATE_SERVICE" "$OPENCODE_SYNC_SERVICE")
 
 usage() {
   cat <<EOF
@@ -46,6 +48,7 @@ Weekly timers:
   • $CLEANUP_TIMER — Sun 03:00 (disk/journal/cache cleanup)
   • $SCAN_TIMER — Sun 04:30 (Trivy container/source scan)
   • $MONITORING_UPDATE_TIMER — Sun 05:30 (Grafana/Loki rebuild when images ≥ 3d old)
+  • $OPENCODE_SYNC_TIMER — Sun 06:00 (mode-aware OpenCode + Zed ACP sync; opencode or cursor)
 EOF
   exit 1
 }
@@ -61,7 +64,8 @@ timer_installed() {
   [[ -f "/etc/systemd/system/${UPGRADE_TIMER}" && \
      -f "/etc/systemd/system/${SCAN_TIMER}" && \
      -f "/etc/systemd/system/${CLEANUP_TIMER}" && \
-     -f "/etc/systemd/system/${MONITORING_UPDATE_TIMER}" ]]
+     -f "/etc/systemd/system/${MONITORING_UPDATE_TIMER}" && \
+     -f "/etc/systemd/system/${OPENCODE_SYNC_TIMER}" ]]
 }
 
 install_upgrade_units() {
@@ -114,6 +118,26 @@ install_cleanup_units() {
   sed -i "s|^Documentation=.*|Documentation=file://${REPO_DIR}/docs/readme.md|" "/etc/systemd/system/${CLEANUP_TIMER}"
 }
 
+install_opencode_sync_units() {
+  local svc="$REPO_DIR/sync-opencode-client-weekly.service"
+  local tmr="$REPO_DIR/sync-opencode-client-weekly.timer"
+  cp "$svc" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  cp "$tmr" "/etc/systemd/system/${OPENCODE_SYNC_TIMER}"
+  chmod 644 "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}" "/etc/systemd/system/${OPENCODE_SYNC_TIMER}"
+
+  sed -i "s|^User=.*|User=${MAINT_USER}|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  sed -i "s|^Group=.*|Group=${MAINT_USER}|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  sed -i "s|^WorkingDirectory=.*|WorkingDirectory=${REPO_DIR}|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  sed -i "s|^Environment=INFRA_HOME=.*|Environment=INFRA_HOME=${INFRA_HOME}|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  sed -i "s|^Environment=INFRA_REPO=.*|Environment=INFRA_REPO=${REPO_DIR}|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  infra_systemd_set_env "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}" INFRA_APP_DIR "${INFRA_APP_DIR}"
+  sed -i "s|^Environment=INFRA_USER=.*|Environment=INFRA_USER=${MAINT_USER}|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}" 2>/dev/null || \
+    sed -i "/^Environment=INFRA_REPO=/a Environment=INFRA_USER=${MAINT_USER}" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  sed -i "s|^ExecStart=.*|ExecStart=${REPO_DIR}/sync-opencode-client-weekly.sh|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  sed -i "s|^Documentation=.*|Documentation=file://${REPO_DIR}/docs/readme.md|" "/etc/systemd/system/${OPENCODE_SYNC_SERVICE}"
+  sed -i "s|^Documentation=.*|Documentation=file://${REPO_DIR}/docs/readme.md|" "/etc/systemd/system/${OPENCODE_SYNC_TIMER}"
+}
+
 install_monitoring_update_units() {
   local svc="$REPO_DIR/update-monitoring-images-weekly.service"
   local tmr="$REPO_DIR/update-monitoring-images-weekly.timer"
@@ -153,7 +177,10 @@ cmd_install() {
     "$REPO_DIR/cleanup-disk-space-weekly.service" \
     "$REPO_DIR/cleanup-disk-space-weekly.timer" \
     "$REPO_DIR/update-monitoring-images-weekly.service" \
-    "$REPO_DIR/update-monitoring-images-weekly.timer"; do
+    "$REPO_DIR/update-monitoring-images-weekly.timer" \
+    "$REPO_DIR/sync-opencode-client-weekly.sh" \
+    "$REPO_DIR/sync-opencode-client-weekly.service" \
+    "$REPO_DIR/sync-opencode-client-weekly.timer"; do
     if [[ ! -f "$f" ]]; then
       echo -e "${RED}Missing: $f${NC}" >&2
       exit 1
@@ -164,12 +191,14 @@ cmd_install() {
     "$REPO_DIR/upgrade-host-packages-weekly.sh" \
     "$REPO_DIR/cleanup-disk-space-weekly.sh" \
     "$REPO_DIR/scan-containers-vulnerabilities-weekly.sh" \
-    "$REPO_DIR/update-monitoring-images-weekly.sh"
+    "$REPO_DIR/update-monitoring-images-weekly.sh" \
+    "$REPO_DIR/sync-opencode-client-weekly.sh"
 
   install_upgrade_units
   install_cleanup_units
   install_scan_units
   install_monitoring_update_units
+  install_opencode_sync_units
   systemctl daemon-reload
   systemctl enable "${WEEKLY_TIMERS[@]}"
   systemctl start "${WEEKLY_TIMERS[@]}"
@@ -226,7 +255,8 @@ cmd_status() {
   if [[ -f "/etc/systemd/system/${UPGRADE_TIMER}" || \
         -f "/etc/systemd/system/${CLEANUP_TIMER}" || \
         -f "/etc/systemd/system/${SCAN_TIMER}" || \
-        -f "/etc/systemd/system/${MONITORING_UPDATE_TIMER}" ]]; then
+        -f "/etc/systemd/system/${MONITORING_UPDATE_TIMER}" || \
+        -f "/etc/systemd/system/${OPENCODE_SYNC_TIMER}" ]]; then
     systemctl list-timers "${WEEKLY_TIMERS[@]}" --no-pager 2>/dev/null || true
   fi
 
