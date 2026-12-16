@@ -53,6 +53,14 @@ echo "== App directories (certs/, logs/, data/, nginx/, secrets/) =="
 "$SCRIPT_DIR/bootstrap-app-dir-layout.sh"
 
 echo ""
+echo "== Interactive host tooling (mc, btop, ripgrep, ncdu, tmux, …) =="
+"$SCRIPT_DIR/configure-baseline-tools-oneoff.sh"
+
+echo ""
+echo "== Shell prompt: starship (binary + bash init for ${INFRA_USER} and root) =="
+"$SCRIPT_DIR/configure-starship-oneoff.sh"
+
+echo ""
 echo "== TLS: issue/renew + install to *-app =="
 printf 'n\n' | "$SCRIPT_DIR/renew-certs-all-monthly.sh" manual "$CERT_EMAIL"
 echo "== TLS: point certbot-renew.timer at infra renew (standalone :80 + 13d floor) =="

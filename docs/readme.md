@@ -27,6 +27,12 @@ Certificate, HTTP, and firewall workflows also need the packages listed under **
 
 Baseline packages on an AlmaLinux 10 development host (representative `dnf` names).
 
+`sudo ./setup-host-oneoff.sh` auto-installs the interactive baseline
+(`mc`, `btop`, `ncdu`, `ripgrep`, `nano`, `vim-enhanced`, `git`, `jq`,
+`bind-utils`, `dnf-plugins-core`, `tmux`) via
+`configure-baseline-tools-oneoff.sh`, and **starship** via
+`configure-starship-oneoff.sh`. The rest of this list is still manual.
+
 ### Web server
 - `httpd`, `mod_ssl`, `mod_http2`, `mod_lua`
 
