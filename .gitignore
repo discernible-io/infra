@@ -7,6 +7,9 @@
 .env.*
 !.env.example
 secrets.env
+ATELIER*.md
+# Sanitized atelier connection skill is committable (key lives in ~/infra-app/secrets.env)
+!atelier-skill.md
 env.local
 roditwallet.env
 .vault-token
