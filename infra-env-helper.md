@@ -598,7 +598,7 @@ source "${INFRA_REPO}/infra-env-helper-shared.sh"
 ## dedalo43 — dihola stack + agents + SLC frontend
 
 Serves **dihola.io** signing/purchase/webhook stacks,
-Hermes agent ingress (Cornelius + Lemuel), ironclaw, and the main-tier SLC frontend
+Hermes agent ingress (Anna + Mateo Vidal), and the main-tier SLC frontend
 (`lastcradle.io` / `slc.dihola.io`). Live values: `~/infra-app/` on dedalo43.
 
 | Service            | Port | Domain (typical)           |
@@ -607,14 +607,17 @@ Hermes agent ingress (Cornelius + Lemuel), ironclaw, and the main-tier SLC front
 | signsanctum        | 1443 | signsanctum.dihola.io      |
 | mintclient         | 4443 | purchase.dihola.io         |
 | mintclient         | 4443 | verify.dihola.io (SAN on purchase cert) |
-| ironclaw           | 9443 | ironclaw.dihola.io (certs only on this host) |
 | slcfrontend (SLC)  | 13443 | lastcradle.io (+ www / identyclaw.com SAN); **443 → 13443** |
-| cornelius (Hermes) | 9088 | cornelius.dihola.io (+ SANs john/jay); **88 → 9088** (Telegram/A2A) |
-| olivia (Hermes default) | 10443 / 8443 | oliviatara.dihola.io; **80 → 10443** (Telegram); **8443** A2A publish; **7443 → 10443** alias |
+| anna (Hermes; cornelius successor) | 8443 | cornelius.dihola.io (+ SAN john; jay dropped — no DNS); **shared public agent/webhook ingress** |
+| mateovidal (Hermes) | 10443 (pod) | mateovidal.dihola.io; public via the shared **:8443** ingress |
 | monitoring         | 3100/3333 | grafana43.dihola.io     |
 
 Also allowed: **22** (SSH). Certbot HTTP-01 still uses a temporary allow on **80** when needed.
-Hermes nginx certs (Cornelius + Olivia) are Let's Encrypt via `INFRA_APP_DOMAINS` (Telegram rejects self-signed). Lemuel (`hermes.dihola.io`) lives on another host.
+Webhooks are **:8443-only** going forward (2026-12-17 operator decision) — the
+former 88 / 80 / 7443 aliases are retired. ironclaw was retired 2026-12-17
+(profile entries, clone, and the certs-only :9443 listener removed).
+Hermes nginx certs (Anna + Mateo Vidal) are Let's Encrypt via `INFRA_APP_DOMAINS`
+(Telegram rejects self-signed). Lemuel (`hermes.dihola.io`) lives on another host.
 
 ```bash
 sudo ./configure-host-firewall-oneoff.sh enable permanent
@@ -625,6 +628,15 @@ sudo ./configure-port-forwarding-oneoff.sh enable permanent
 ```bash
 #!/usr/bin/env bash
 # dedalo43 — host-local profile for ~/infra-app (never commit).
+#
+# Reconciled 2026-12-17 to the fleet map (atelier piece `pest-cargo-heap`):
+#   - Anna (cornelius successor) owns the shared public :8443 agent ingress
+#     (reuses the cornelius.dihola.io LE name until anna.dihola.io DNS exists).
+#   - Webhooks are :8443-only; the 88/80/7443 aliases are retired.
+#   - hermes.dihola.io is another host's domain — the :10443 hermes pod here
+#     answers as mateovidal.dihola.io.
+#   - ironclaw retired: profile entries and ~/ironclaw-agents* trees removed.
+#   - The atelier gate is NOT on this host (atelier.dihola.io → dedalo47).
 #
 # slcfrontend: git checkout ~/slcfrontend-slc (syntheticslastcradle-fe);
 # runtime layout ~/slcfrontend-app. Public listen 13443; 443→13443 REDIRECT.
@@ -640,10 +652,11 @@ INFRA_CERT_DOMAINS=(
   "signsanctum.dihola.io"
   "purchase.dihola.io"
   "webhook.dihola.io"
-  "ironclaw.dihola.io"
   # Telegram rejects self-signed certificates — CA-signed required for webhook ingress.
+  # Anna (cornelius successor) reuses this LE name until anna.dihola.io exists.
   "cornelius.dihola.io"
-  "hermes.dihola.io"
+  # Mateo Vidal A2A/Telegram — shared :8443 ingress.
+  "mateovidal.dihola.io"
   "slc.dihola.io"
   "lastcradle.io"
   "$INFRA_MONITORING_DOMAIN"
@@ -654,8 +667,9 @@ declare -gA INFRA_CERT_SAN_DOMAINS=(
   # Primary LE name for main-tier SLC frontend; www + IdentyClaw apex share the same cert
   # (identyclaw.com redirect is served by slcfrontend on 443→13443).
   ["lastcradle.io"]="www.lastcradle.io identyclaw.com"
-  # Hermes Cornelius profile cert SANs (homes/cornelius/certs).
-  ["cornelius.dihola.io"]="john.dihola.io jay.dihola.io"
+  # Anna profile cert SANs (cornelius successor; homes/anna).
+  # jay.dihola.io dropped 2026-12-17 (no DNS record); re-add at the edge first if ever needed.
+  ["cornelius.dihola.io"]="john.dihola.io"
 )
 
 declare -gA INFRA_APP_DOMAINS=(
@@ -663,15 +677,15 @@ declare -gA INFRA_APP_DOMAINS=(
   ["${INFRA_HOME}/signsanctum-app"]="signsanctum.dihola.io"
   ["${INFRA_HOME}/mintclient-app"]="purchase.dihola.io"
   # Former ~/clienttest-app — deprecated; certs install to api-test-scaffold-app.
+  # webhook.dihola.io rides the shared :8443 ingress (no dedicated listen).
   ["${INFRA_HOME}/api-test-scaffold-app"]="webhook.dihola.io"
-  ["${INFRA_HOME}/ironclaw-agents-app"]="ironclaw.dihola.io"
   # Primary LE name lastcradle.io (+ SAN www.lastcradle.io, identyclaw.com).
   ["${INFRA_HOME}/slcfrontend-app"]="lastcradle.io"
   ["${INFRA_HOME}/grafanaloki-app"]="$INFRA_MONITORING_DOMAIN"
-  # Cornelius cut over OpenClaw → Hermes profile home.
-  ["${INFRA_HOME}/hermes-agents-app/homes/cornelius"]="cornelius.dihola.io"
-  # hermes-agents-app — CA-signed cert for Telegram webhook ingress on :10443 (80→10443).
-  ["${INFRA_HOME}/hermes-agents-app"]="hermes.dihola.io"
+  # Anna — cornelius successor; shared public :8443 agent/webhook ingress.
+  ["${INFRA_HOME}/hermes-agents-app/homes/anna"]="cornelius.dihola.io"
+  # hermes-agents-app — Mateo Vidal; pod listen :10443, public via :8443.
+  ["${INFRA_HOME}/hermes-agents-app"]="mateovidal.dihola.io"
 )
 
 declare -gA INFRA_APP_ENV_FILES=(
@@ -679,61 +693,54 @@ declare -gA INFRA_APP_ENV_FILES=(
   ["${INFRA_HOME}/signsanctum-app"]="secrets/secrets.env"
   ["${INFRA_HOME}/mintclient-app"]="secrets/secrets.env"
   ["${INFRA_HOME}/api-test-scaffold-app"]="secrets/secrets.env"
-  ["${INFRA_HOME}/ironclaw-agents-app"]="secrets/secrets.env"
   ["${INFRA_HOME}/slcfrontend-app"]="secrets/secrets.env"
-  ["${INFRA_HOME}/hermes-agents-app/homes/cornelius"]=".env"
+  ["${INFRA_HOME}/hermes-agents-app/homes/anna"]=".env"
   ["${INFRA_HOME}/hermes-agents-app"]="env.local"
   ["${INFRA_HOME}/grafanaloki-app"]=".env"
 )
 
 declare -gA INFRA_APP_NGINX=(
-  ["${INFRA_HOME}/hermes-agents-app/homes/cornelius"]="hermes-cornelius-nginx"
+  ["${INFRA_HOME}/hermes-agents-app/homes/anna"]="hermes-anna-nginx"
   ["${INFRA_HOME}/hermes-agents-app"]="hermes-nginx"
   ["${INFRA_HOME}/grafanaloki-app"]="monitoring-nginx"
 )
 
 declare -gA INFRA_MONITOR_STACK_EXTRA=(
-  [cornelius]="hermes-cornelius hermes-cornelius-auth hermes-cornelius-nginx"
+  [anna]="hermes-anna hermes-anna-auth hermes-anna-nginx"
 )
 
 declare -gA INFRA_API_PORTS=(
   [signportal]=14443
   [signsanctum]=1443
   [mintclient]=4443
-  [ironclaw]=9443
   [slcfrontend]=13443
-  # Telegram Bot API webhook ports: 80, 88, 443, 8443.
-  # Cornelius (Hermes) uses 8443; hermes-agent (Lemuel) ingress 10443; ironclaw 9443.
-  [cornelius]=8443
-  [hermes-agent]=10443
+  # Shared public agent/webhook ingress (Telegram-compatible). Keep listed so
+  # infra-env-helper-shared.sh does not auto-add 8443 to the blocked set.
+  [anna]=8443
+  # Mateo Vidal hermes pod listen (pod-only; public traffic enters via :8443).
+  [mateovidal]=10443
 )
 
-# 443 → slcfrontend (slc.dihola.io). Former mintclient redirect replaced on this host.
+# 443 → slcfrontend (slc.dihola.io / lastcradle.io). Former mintclient redirect replaced on this host.
 INFRA_PORT_FORWARD_SERVICE="${INFRA_PORT_FORWARD_SERVICE:-slcfrontend}"
 INFRA_PORT_FORWARD_DEST="${INFRA_PORT_FORWARD_DEST:-${INFRA_API_PORTS[$INFRA_PORT_FORWARD_SERVICE]}}"
 
-# Extra inbound REDIRECTs (Telegram-compatible aliases): source:dest|service
-# ironclaw 9443 via 88; hermes-agent 10443 via 80.
-# 7443 is the Passport metadata.webhook_url port (same nginx as :10443 → A2A :9900).
-INFRA_EXTRA_PORT_FORWARDS=(
-  "88:ironclaw"
-  "80:hermes-agent"
-  "7443:hermes-agent"
-)
+# Extra inbound REDIRECTs: none. Webhooks are :8443-only going forward
+# (2026-12-17 operator decision) — former 88/80/7443 aliases are retired.
+# :80 stays open for certbot standalone.
+INFRA_EXTRA_PORT_FORWARDS=()
 
 INFRA_MONITORING_TCP_PORTS=(3100 3333)
 INFRA_PUBLIC_API_TCP_PORTS=(
   "${INFRA_API_PORTS[signportal]}"
   "${INFRA_API_PORTS[signsanctum]}"
   "${INFRA_API_PORTS[mintclient]}"
-  "${INFRA_API_PORTS[ironclaw]}"
   "${INFRA_API_PORTS[slcfrontend]}"
-  "${INFRA_API_PORTS[cornelius]}"
-  "${INFRA_API_PORTS[hermes-agent]}"
+  "${INFRA_API_PORTS[anna]}"
 )
-# 80 / 88 are public Telegram webhook entry ports (REDIRECT to hermes / ironclaw).
-# 7443 is the Passport A2A alias (REDIRECT to hermes :10443 → nginx → :9900).
-INFRA_PUBLIC_TCP_PORTS=(80 88 443 7443 "${INFRA_PUBLIC_API_TCP_PORTS[@]}" "${INFRA_MONITORING_TCP_PORTS[@]}")
+# 443 → slcfrontend REDIRECT. 80 is the certbot standalone issuance port
+# (the renewal script opens/purges it).
+INFRA_PUBLIC_TCP_PORTS=(80 443 "${INFRA_PUBLIC_API_TCP_PORTS[@]}" "${INFRA_MONITORING_TCP_PORTS[@]}")
 INFRA_ADMIN_TCP_PORTS=(22)
 INFRA_BLOCKED_PUBLIC_TCP_PORTS=()
 
@@ -741,11 +748,11 @@ INFRA_MONITOR_SERVICES=(
   "signportal:signportal-container::14443"
   "signsanctum:signsanctum-container::1443"
   "mintclient:mintclient-container::4443"
-  # ironclaw-agents-app is present for certs; no ironclaw container is running.
   "slcfrontend:slcfrontend-nginx::13443"
-  "cornelius:hermes-cornelius-nginx::8443"
-  # Hermes Lemuel ingress (HERMES_TELEGRAM_PORT / HERMES_INGRESS_PORT=10443)
-  "hermes-agent:hermes::10443"
+  # Anna — cornelius successor on the shared public :8443 ingress.
+  "anna:hermes-anna-nginx::8443"
+  # Mateo Vidal hermes pod; A2A/Telegram via the shared :8443 ingress.
+  "mateovidal:hermes::10443"
   # Grafana/Loki (https://grafana43.dihola.io:3333)
   "monitoring:monitoring-grafana:${INFRA_REPO}/start-monitoring-pod.sh:"
 )

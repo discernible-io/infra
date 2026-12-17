@@ -78,11 +78,10 @@ Agent gateways are pod-internal (18789 / 18791 / 18793 / …). App dir:
 | —    | joe.dihola.io             | **dedalo46** |
 | —    | daniel.dihola.io          | **dedalo46** |
 | —    | identyclaw-concierge.identyclaw.com | **dedalo46** |
-| —    | agent-a.identyclaw.com    | **dedalo43** |
-| —    | agent-b.identyclaw.com    | **dedalo43** |
-| —    | agent-c.identyclaw.com    | **dedalo43** |
 
-dedalo43 still documents nginx on **9443** in its host profile; dedalo47 uses **88**.
+The former dedalo43 agent nginx (9443; agent-a/b/c.identyclaw.com) was
+**retired 2026-12-17** — the rebuilt dedalo43 runs Hermes agents (Anna +
+Mateo Vidal) behind a shared :8443 ingress instead; dedalo47 uses **88**.
 
 ## monitoring (Grafana, port 3335 published / 3333 in stack)
 
