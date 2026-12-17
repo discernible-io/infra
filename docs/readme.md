@@ -19,6 +19,7 @@ Certificate, HTTP, and firewall workflows also need the packages listed under **
 | [../README.md](../README.md) | Project overview, license, quick start |
 | [hardening.md](./hardening.md) | Server SSH hardening |
 | [rpc-configuration.md](./rpc-configuration.md) | RPC endpoints for `idcp-wallet.sh` |
+| [maintenance-runbook.md](./maintenance-runbook.md) | Running one full maintenance pass (job/tranche split, verification, reboot flag) |
 | [maintenance-status-roadmap.md](./maintenance-status-roadmap.md) | Maintenance planning (shared scripts; host state in `~/infra-app/maintenance-status.md`) |
 | [maintenance-status.example.md](./maintenance-status.example.md) | Per-host installed automation template (copy to `~/infra-app/`) |
 | [production-hosts.md](./production-hosts.md) | Reference fleet domain and port map |
