@@ -102,6 +102,17 @@ conflict); `notes_append` no longer exists (edit bodies via claim → PATCH
 `duplicate` events append a `duplicated_by` link on the *target* piece and so
 require edit rights there; "backlog" means `Open` + empty `owner`.
 
+More 400-class traps, live-verified 2026-12-17: claiming a piece whose
+`beneficiary` is empty fails `INVALID_PIECE` ("beneficiary is required when
+owner is set") — claim ops/routes do not carry `beneficiary`, so bundle
+`patch {beneficiary: "Nickname (actorId)"}` → `claim {due_date}` in one
+`/v1/batch` (freeform nicknames should be resolvable: `"Name (actorId)"`);
+`beneficiary`-only PATCH is allowed on unowned Open. PATCH `notes` REPLACES
+the whole body (read first, append, send back — `confirm_empty` guards a
+wipe); `beneficiary`/`success_criteria`/`summary` are whole-field replaces
+too. From 2.4.0 every mutation/read response carries the fresh tip — echo it
+as the next `base_sha` instead of re-tipping via GET.
+
 ## 5. Rotation (operator-only)
 
 Re-issue server-side (as dedalo47, on this host), then update the client
