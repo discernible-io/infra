@@ -130,8 +130,8 @@ Scripts that used to be separate entry points are merged with a **subcommand** a
 - **`update-monitoring-images-weekly.sh`** — Weekly Grafana/Loki rebuild/redeploy when images ≥ 3 days old (Sun 05:30); `--check` / `--force`
 - **`update-monitoring-images-weekly.{service,timer}`** — Units installed by `manage-weekly-maintenance.sh install`
 - **`sync-opencode-client-weekly.sh`** — Idempotent OpenCode global config + Zed `agent_servers.OpenCode` (`opencode acp`); `--mode opencode|zed|cursor` persists a weekly-safe switch (opencode denies Cursor; cursor uses Cursor-only provider and disables the managed Zed ACP entry); idempotent auth reconciliation (verify configured credential, switch only when needed, never log in unattended, opt-in obsolete-credential cleanup via `OPENCODE_OBSOLETE_AUTH_LABELS` + `OPENCODE_PRUNE_OBSOLETE_AUTH`); `--check` / `--status`
-- **`tests/test-sync-opencode-client.sh`** — Mock-CLI test suite for the sync script (temp dirs + SQLite credential DB; 16 scenarios)
-- **`templates/opencode/`** — Canonical opencode/cursor `opencode.json` and `package.json` files synced into `~/.config/opencode/`
+- **`test-sync-opencode-client.sh`** — Mock-CLI test suite for the sync script (temp dirs + SQLite credential DB; 16 scenarios)
+- **`templates/`** — Canonical opencode/cursor `opencode.json` and `package.json` files synced into `~/.config/opencode/`
 - **`cleanup-disk-space-weekly.sh`** — Clean journal logs, syslog, Podman cache, Hermes memory backups, and shred shell history for root + UID≥1000 (Sun 03:00 timer; `WIPE_SHELL_HISTORY=0` to skip)
 - **`host-uptime-prep.sh`** — Hourly host health signals (`init`, `enable-permanent`, `status`, `report`)
 - **`enable-rootless-podman-helper.sh`** — Linger + `podman.socket` for rootless Podman

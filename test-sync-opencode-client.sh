@@ -2,7 +2,7 @@
 # Tests for sync-opencode-client-weekly.sh using temporary directories and a
 # mock OpenCode CLI (no real config, credentials, or DB are touched).
 #
-# Run:  ./tests/test-sync-opencode-client.sh
+# Run:  ./test-sync-opencode-client.sh
 #
 # The mock CLI keeps its state in a temp SQLite DB with the same `credential`
 # schema the script reads (plus a mock_status table for auth statuses). Switch

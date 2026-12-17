@@ -69,10 +69,10 @@ Added:
 - `sync-opencode-client-weekly.sh`
 - `sync-opencode-client-weekly.service`
 - `sync-opencode-client-weekly.timer`
-- `templates/opencode/opencode.json`
-- `templates/opencode/package.json`
-- `templates/opencode/cursor.opencode.json`
-- `templates/opencode/cursor.package.json`
+- `templates/opencode.json`
+- `templates/package.json`
+- `templates/cursor.opencode.json`
+- `templates/cursor.package.json`
 
 Host-only change (not in git):
 
@@ -124,8 +124,8 @@ environment and use `--check`.
 
 ### opencode (alias: zed)
 
-- Template: `templates/opencode/opencode.json`
-- Package template: `templates/opencode/package.json` (empty dependencies)
+- Template: `templates/opencode.json`
+- Package template: `templates/package.json` (empty dependencies)
 - Provider allowlist: `["opencode"]`
 - Cursor provider/plugin/integration denied
 - Pinned model from `OPENCODE_DEFAULT_MODEL`
@@ -135,8 +135,8 @@ environment and use `--check`.
 
 ### cursor
 
-- Template: `templates/opencode/cursor.opencode.json`
-- Package template: `templates/opencode/cursor.package.json`
+- Template: `templates/cursor.opencode.json`
+- Package template: `templates/cursor.package.json`
 - Provider allowlist: `["cursor"]`
 - OpenCode provider denied
 - Plugin: `cursor-opencode-provider/plugin/opencode2`
@@ -211,7 +211,7 @@ Other guarantees:
 
 ## Tests
 
-`tests/test-sync-opencode-client.sh` (added 2026-12-13) runs against a mock
+`test-sync-opencode-client.sh` (added 2026-12-13) runs against a mock
 OpenCode CLI and temporary directories — no real config, credentials, or DB are
 touched. The mock keeps state in a temp SQLite DB with the same `credential`
 schema, so the script's read-back verification is exercised end to end; every
@@ -252,7 +252,7 @@ cannot trigger a login prompt.
 Real-world confirmation: the 2026-12-13 06:10 UTC timer run completed unattended
 (`Type=oneshot`, "Deactivated successfully") with no prompt and no auth attempt.
 
-Run: `./tests/test-sync-opencode-client.sh`
+Run: `./test-sync-opencode-client.sh`
 
 ## Tests already performed (2026-12-12, superseded section kept for context)
 
@@ -261,7 +261,7 @@ All syntax and JSON checks passed:
 ```bash
 bash -n sync-opencode-client-weekly.sh
 bash -n manage-weekly-maintenance.sh
-jq -e . templates/opencode/*.json
+jq -e . templates/*.json
 ```
 
 Temporary-directory tests (no real config touched):
@@ -337,7 +337,7 @@ The service runs with `OPENCODE_UPGRADE=1`, so it may upgrade the OpenCode binar
   detect the active OpenCode credential; `opencode auth list --format json`
   provides the authentication statuses. If either lookup fails, it warns and
   continues without switching or pruning.
-- Tests live in `tests/test-sync-opencode-client.sh` (mock OpenCode CLI +
+- Tests live in `test-sync-opencode-client.sh` (mock OpenCode CLI +
   temporary directories; safe to run anywhere).
 
 ## Rollback
@@ -364,8 +364,7 @@ git checkout -- README.md docs/maintenance-status-roadmap.md docs/readme.md \
 rm -f sync-opencode-client-weekly.sh \
   sync-opencode-client-weekly.service \
   sync-opencode-client-weekly.timer \
-  tests/test-sync-opencode-client.sh
-rm -rf templates/opencode
+  test-sync-opencode-client.sh
 ```
 
 Restore the previous OpenCode config manually if needed. The current generated
@@ -377,7 +376,7 @@ config and Zed settings are intentionally small and can be edited directly.
 - [x] Run `sudo ./manage-weekly-maintenance.sh install`.
 - [x] Verify timer and service are installed/enabled.
 - [x] Add idempotent authentication reconciliation + test suite
-      (`tests/test-sync-opencode-client.sh`, 2026-12-13).
+      (`test-sync-opencode-client.sh`, 2026-12-13).
 - [x] Pin `OPENCODE_DEFAULT_MODEL=opencode/glm-5.3` and
       `OPENCODE_AUTH_LABEL=discernible-oc-workspace` in the host profile;
       `--check` reports no drift.

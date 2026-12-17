@@ -62,7 +62,7 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-TEMPLATE_DIR="${SCRIPT_DIR}/templates/opencode"
+TEMPLATE_DIR="${SCRIPT_DIR}/templates"
 LOG_DIR="${OPENCODE_SYNC_LOG_DIR:-${INFRA_APP_DIR}/opencode-sync}"
 RUN_LOG="${LOG_DIR}/runs.log"
 MODE_FILE="${OPENCODE_MODE_FILE:-${INFRA_APP_DIR}/opencode-sync/mode}"
