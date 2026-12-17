@@ -42,6 +42,8 @@
 #   OPENCODE_UPGRADE=0|1          (default 1 — opencode upgrade when binary exists)
 #   OPENCODE_ZED_ACP_PRINT_LOGS=0|1
 #   OPENCODE_ZED_PRUNE_CURSOR=0|1 (default 1 — remove Cursor ACP entries in opencode mode)
+#   OPENCODE_SKILLS_DIR=...       (default ${INFRA_REPO}/.opencode/skills — registered
+#                                  as an OpenCode `skills` source in the generated config)
 #   OPENCODE_CLI_TIMEOUT=60       (per-command guard so unattended runs cannot hang)
 #   OPENCODE_MODE_FILE=${INFRA_APP_DIR}/opencode-sync/mode
 #   INFRA_TARGET_HOME=...         (override target home; mainly for tests)
@@ -371,6 +373,20 @@ build_opencode_config() {
   if [[ -n "$model" ]]; then
     content="$(jq --arg m "$model" '. + {model: $m}' <<<"$content")"
   fi
+
+  # Register the repo skills directory as an OpenCode skill source (absolute
+  # path, resolved per host; e.g. the `atelier` and `maintenance-run`
+  # skills). Appends to whatever the template already lists. A missing dir
+  # is reported, not fatal.
+  local skills_dir="${OPENCODE_SKILLS_DIR:-${INFRA_REPO}/.opencode/skills}"
+  if [[ -d "$skills_dir" ]]; then
+    content="$(jq --arg s "$skills_dir" '.skills = ((.skills // []) + [$s])' <<<"$content")"
+  else
+    # >&2: this function runs under command substitution — stdout is the
+    # captured config JSON and must stay clean.
+    info "Skills source skipped (dir missing): $skills_dir" >&2
+  fi
+
   printf '%s\n' "$content"
 }
 

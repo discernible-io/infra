@@ -12,7 +12,7 @@
 
 set -u
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYNC_SCRIPT="$REPO/sync-opencode-client-weekly.sh"
 TMP_ROOT="$(mktemp -d /tmp/opencode/sync-tests-XXXXXX)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
@@ -213,7 +213,7 @@ EOF
   export OPENCODE_OBSOLETE_AUTH_LABELS=""
   export OPENCODE_PRUNE_OBSOLETE_AUTH="0"
   unset OPENCODE_CLIENT_MODE OPENCODE_ENABLED_PROVIDERS CURSOR_DEFAULT_MODEL \
-    CURSOR_ENABLED_PROVIDERS MOCK_FAIL_SWITCH MOCK_FAIL_AUTH_LIST
+    CURSOR_ENABLED_PROVIDERS OPENCODE_SKILLS_DIR MOCK_FAIL_SWITCH MOCK_FAIL_AUTH_LIST
   cat >"$T/mock/models.txt" <<'EOM'
 opencode/glm-5.3
 opencode/glm-5.3-flash
@@ -537,6 +537,36 @@ t16_auth_list_unavailable_report_only() {
   assert_eq "t16 active kept" "$(db_active_label "$DB")" "Other Workspace" "t16: active preserved"
 }
 
+# ---------------------------------------------------------------- t17
+t17_skills_source_registered() {
+  # Default: ${INFRA_REPO}/skills is registered in the generated config.
+  setup_env
+  standard_db
+  run_sync
+  assert_eq "t17 exit code" "$RC" "0" "t17: apply run exits 0"
+  assert_contains "t17 repo skills registered" "$(jq -c '.skills' "$CONFIG_JSON")" \
+    "$REPO/.opencode/skills" "t17: default skills source is \${INFRA_REPO}/.opencode/skills"
+  run_sync --check
+  assert_eq "t17 check exit" "$RC" "0" "t17: skills entry causes no drift on re-run"
+
+  # Override: OPENCODE_SKILLS_DIR replaces the default (like the other
+  # OPENCODE_* overrides in this script).
+  mkdir -p "$T/custom-skills"
+  OPENCODE_SKILLS_DIR="$T/custom-skills" run_sync
+  assert_eq "t17 override applied" "$(jq -r '.skills[0]' "$CONFIG_JSON")" \
+    "$T/custom-skills" "t17: OPENCODE_SKILLS_DIR override registered"
+  assert_not_contains "t17 override replaces default" "$(jq -c '.skills' "$CONFIG_JSON")" \
+    "$REPO/.opencode/skills" "t17: override replaces the default source"
+
+  # Missing dir: no skills key, run still succeeds.
+  setup_env
+  standard_db
+  OPENCODE_SKILLS_DIR="$T/does-not-exist" run_sync
+  assert_eq "t17 missing dir exit" "$RC" "0" "t17: missing skills dir is non-fatal"
+  assert_eq "t17 missing dir omitted" "$(jq -r '.skills // "absent"' "$CONFIG_JSON")" \
+    "absent" "t17: missing skills dir not registered"
+}
+
 # ---------------------------------------------------------------- run all
 install_mock_cli
 echo "Running sync-opencode-client-weekly.sh tests (root: $TMP_ROOT)"
@@ -558,6 +588,7 @@ t13_zed_no_duplicate_entries
 t14_status_readonly
 t15_no_label_configured_legacy_report
 t16_auth_list_unavailable_report_only
+t17_skills_source_registered
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"
