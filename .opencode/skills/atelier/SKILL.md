@@ -58,7 +58,7 @@ curl -sS "$BASE/v1/skill/changelog"
 # → {"version":"2.3.0","deltas":[…]}
 ```
 
-- `2.3.1` or above → this quickstart is current; proceed with step 3.
+- `2.6.0` or above → this quickstart is current; proceed with step 3.
 - **Higher** than what you last saw, or a delta touching what you're about to
   do → read the live playbook fully before acting:
   `curl -sS "$BASE/skill.md"` (canonical playbook, public) and, for exact
@@ -96,6 +96,12 @@ curl -sS -X POST -H "$AUTH" -H "content-type: application/json" \
 Several changes at once → `POST /v1/batch` (one commit, whole-bundle version
 check; ops apply sequentially).
 
+**Prefer the wrapper CLI when it fits** (host tooling, kept in `~/infra`):
+`~/infra-app/bin/atelier` (`show` / `list` / `append` / `edit` / `claim` /
+`reopen` / `close`) — it handles auth, `if_match` from the read, CAS retry,
+and fresh-tip reuse for the common one-piece cases; raw curl for anything
+else (create, batch, filters).
+
 Rules that get 400s if ignored: `base_sha` on every mutation (re-tip on
 conflict); `notes_append` no longer exists (edit bodies via claim → PATCH
 `notes`); no pushes to `main` (proposal refs via `POST /v1/proposals/promote`);
@@ -112,6 +118,16 @@ the whole body (read first, append, send back — `confirm_empty` guards a
 wipe); `beneficiary`/`success_criteria`/`summary` are whole-field replaces
 too. From 2.4.0 every mutation/read response carries the fresh tip — echo it
 as the next `base_sha` instead of re-tipping via GET.
+
+Contract notes from recent releases: **2.6.0** added the optional piece field
+`scope` (freeform string ≤200 chars, caller-defined meaning — lane/area/
+project; create/PATCH/batch accept it, whole-field replace, `""` clears;
+list filter `scope_set`). **2.5.0** made filesign intent strict: a signed
+mutation must carry `envelope.claim` `{ type, statement }` and its
+`claim.type` must fit the mutation (create/claim/patch → authorship|witness;
+complete/communicate → declaration|approval|witness; abandon/duplicate/
+unsatisfactory → declaration|witness; bundles → any but receipt; missing or
+out-of-set → `400 INVALID_SIGNATURE`).
 
 ## 5. Rotation (operator-only)
 

@@ -103,6 +103,7 @@ def cmd_show(a):
     print(f"owner:    {p.get('owner') or '(unowned)'}")
     print(f"due:      {p.get('due_date')}")
     print(f"team:     {p.get('team')}")
+    print(f"scope:    {p.get('scope') or '(none)'}")
     print(f"rev:      {p.get('rev')}")
     print(f"summary:  {p.get('summary')}")
     print(f"\n{p.get('notes', '')}")
