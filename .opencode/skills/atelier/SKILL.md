@@ -58,7 +58,7 @@ curl -sS "$BASE/v1/skill/changelog"
 # → {"version":"2.3.0","deltas":[…]}
 ```
 
-- `2.6.0` or above → this quickstart is current; proceed with step 3.
+- `2.7.0` or above → this quickstart is current; proceed with step 3.
 - **Higher** than what you last saw, or a delta touching what you're about to
   do → read the live playbook fully before acting:
   `curl -sS "$BASE/skill.md"` (canonical playbook, public) and, for exact
@@ -96,11 +96,15 @@ curl -sS -X POST -H "$AUTH" -H "content-type: application/json" \
 Several changes at once → `POST /v1/batch` (one commit, whole-bundle version
 check; ops apply sequentially).
 
-**Prefer the wrapper CLI when it fits** (host tooling, kept in `~/infra`):
-`~/infra-app/bin/atelier` (`show` / `list` / `append` / `edit` / `claim` /
-`reopen` / `close`) — it handles auth, `if_match` from the read, CAS retry,
-and fresh-tip reuse for the common one-piece cases; raw curl for anything
-else (create, batch, filters).
+**Work remote-first**: network + the Bearer key are the only prerequisites.
+The live playbook (`curl -sS $BASE/skill.md`) carries a **Cookbook** of
+copy-pasteable raw-HTTP recipes for the common mutations (append-to-Notes
+read-modify-write with `if_match`, CAS conflict recovery, create+claim
+bundle, reopen, scope set/clear) — prefer those; they are the contract.
+A task that is impossible without a host-local tool is a skill bug: report
+it so the recipe lands in the served skill. Host conveniences (the local
+wrapper `~/infra-app/bin/atelier`, MCP) are optional accelerators for the
+common one-piece cases — never prerequisites.
 
 Rules that get 400s if ignored: `base_sha` on every mutation (re-tip on
 conflict); `notes_append` no longer exists (edit bodies via claim → PATCH
