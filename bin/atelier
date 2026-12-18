@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""atelier — thin CLI for the atelier gate API.
+
+Discipline (from the gate skill): the key is loaded from ~/infra-app/secrets.env
+and never printed; every mutation carries base_sha; edits carry if_match (the
+piece's rev); on CAS/stale conflict the piece is re-read and the mutation is
+retried once, then it fails loudly instead of guessing.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BASE = os.environ.get("ATELIER_BASE", "https://atelier.dihola.io:8787")
+SECRETS = Path(os.environ.get("ATELIER_SECRETS", "~/infra-app/secrets.env")).expanduser()
+RETRY_CODES = {"CAS_REQUIRED", "CAS_CONFLICT", "STALE_CONTENT"}
+
+
+def api_key() -> str:
+    for line in SECRETS.read_text().splitlines():
+        s = line.strip()
+        s = s[7:] if s.lower().startswith("export ") else s
+        if s.startswith("ATELIER_API_KEY="):
+            return s.split("=", 1)[1].strip().strip('"').strip("'")
+    sys.exit(f"error: ATELIER_API_KEY not found in {SECRETS}")
+
+
+class GateError(Exception):
+    def __init__(self, code, message):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+def http(method, path, body=None):
+    """HTTP via curl (battle-tested against this gate); returns parsed JSON."""
+    cmd = ["curl", "-sS", "-X", method, "-H", "Authorization: Bearer " + api_key(),
+           "-w", "\n%{http_code}"]
+    if body is not None:
+        cmd += ["-H", "content-type: application/json", "--data-binary", "@-"]
+    cmd.append(BASE + path)
+    p = subprocess.run(cmd, input=json.dumps(body).encode() if body is not None else b"",
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        sys.exit(f"error: curl failed: {p.stderr.decode().strip()}")
+    out = p.stdout.decode()
+    text, _, status = out.rpartition("\n")
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except json.JSONDecodeError:
+        sys.exit(f"error: non-JSON response (HTTP {status}):\n{text[:500]}")
+    if int(status) >= 400:
+        e = data.get("error", data)
+        raise GateError(e.get("code", f"HTTP_{status}"), e.get("message", ""))
+    return data
+
+
+def tip() -> str:
+    return http("GET", "/v1/tip")["sha"]
+
+
+def get_piece(pid):
+    return http("GET", f"/v1/pieces/{pid}")["piece"]
+
+
+def mutate(method, path, build, pid=None, attempts=2):
+    """build(piece_or_None, tip) -> body; retry once on CAS/stale after re-read."""
+    last = None
+    for i in range(attempts):
+        t = tip()
+        piece = get_piece(pid) if pid else None
+        body = build(piece, t)
+        try:
+            return http(method, path, body)
+        except GateError as e:
+            last = e
+            if e.code in RETRY_CODES and i < attempts - 1:
+                continue
+            raise
+    raise last
+
+
+def show_result(resp, pid):
+    p = resp.get("piece", {})
+    line = {"id": pid or p.get("id"), "status": p.get("status"), "tip": resp.get("tip")}
+    if resp.get("warnings"):
+        line["warnings"] = resp["warnings"]
+    print(json.dumps(line))
+
+
+# ---- commands ---------------------------------------------------------------
+
+def cmd_show(a):
+    p = get_piece(a.id)
+    if a.json:
+        print(json.dumps(p, indent=1))
+        return
+    print(f"id:       {p['id']}")
+    print(f"status:   {p['status']}" + (f" ({p['close_reason']})" if p.get("close_reason") else ""))
+    print(f"owner:    {p.get('owner') or '(unowned)'}")
+    print(f"due:      {p.get('due_date')}")
+    print(f"team:     {p.get('team')}")
+    print(f"rev:      {p.get('rev')}")
+    print(f"summary:  {p.get('summary')}")
+    print(f"\n{p.get('notes', '')}")
+
+
+def cmd_list(a):
+    q = "&".join(a.filters) if a.filters else ""
+    d = http("GET", "/v1/pieces" + (f"?{q}" if q else ""))
+    for p in d["pieces"]:
+        print(f"{p['id']:24} {p['status']:7} {p.get('owner') or '-':16} {p['summary'][:70]}")
+
+
+def cmd_append(a):
+    resp = mutate("PATCH", f"/v1/work/{a.id}", lambda p, t: {
+        "notes": (p["notes"].rstrip() + "\n\n" + a.text + "\n") if p.get("notes") else a.text + "\n",
+        "base_sha": t, "if_match": p["rev"],
+    }, pid=a.id)
+    show_result(resp, a.id)
+
+
+def cmd_edit(a):
+    p = get_piece(a.id)
+    if not shutil.which(os.environ.get("EDITOR", "")):
+        sys.exit("error: set $EDITOR to use `atelier edit`")
+    old = p.get("notes", "")
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        f.write(old)
+        path = f.name
+    subprocess.run([os.environ["EDITOR"], path], check=True)
+    new = Path(path).read_text()
+    os.unlink(path)
+    if new == old:
+        print("no changes; nothing sent")
+        return
+
+    def build(_p, t):
+        return {"notes": new, "base_sha": t, "if_match": p["rev"]}
+    resp = mutate("PATCH", f"/v1/work/{a.id}", build, pid=a.id)
+    show_result(resp, a.id)
+
+
+def cmd_claim(a):
+    resp = mutate("POST", f"/v1/work/{a.id}/claim",
+                  lambda p, t: {"due_date": a.due_date, "base_sha": t, "if_match": p["rev"]},
+                  pid=a.id)
+    show_result(resp, a.id)
+
+
+def cmd_reopen(a):
+    def build(_p, t):
+        return {"base_sha": t}
+    resp = mutate("POST", f"/v1/work/{a.id}/events/unsatisfactory", build, pid=a.id)
+    show_result(resp, a.id)
+
+
+def cmd_close(a):
+    allowed = {"complete", "abandon", "communicate"}
+    if a.type not in allowed:
+        sys.exit(f"error: type must be one of {sorted(allowed)}")
+
+    def build(_p, t):
+        body = {"base_sha": t}
+        if a.type == "duplicate":
+            if not a.duplicate_of:
+                sys.exit("error: duplicate requires --duplicate-of <id>")
+            body["duplicate_of"] = a.duplicate_of
+        return body
+    resp = mutate("POST", f"/v1/work/{a.id}/events/{a.type}", build, pid=a.id)
+    show_result(resp, a.id)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="atelier", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("show"); s.add_argument("id"); s.add_argument("--at"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_show)
+    s = sub.add_parser("list"); s.add_argument("filters", nargs="*"); s.set_defaults(fn=cmd_list)
+    s = sub.add_parser("append", help="append a sentence to a piece's Notes"); s.add_argument("id"); s.add_argument("text"); s.set_defaults(fn=cmd_append)
+    s = sub.add_parser("edit", help="edit Notes in $EDITOR"); s.add_argument("id"); s.set_defaults(fn=cmd_edit)
+    s = sub.add_parser("claim"); s.add_argument("id"); s.add_argument("due_date"); s.set_defaults(fn=cmd_claim)
+    s = sub.add_parser("reopen", help="fire unsatisfactory (Closed -> Open)"); s.add_argument("id"); s.set_defaults(fn=cmd_reopen)
+    s = sub.add_parser("close", help="complete|abandon|communicate|duplicate"); s.add_argument("id"); s.add_argument("type"); s.add_argument("--duplicate-of"); s.set_defaults(fn=cmd_close)
+
+    try:
+        a = ap.parse_args()
+        a.fn(a)
+    except GateError as e:
+        sys.exit(f"error: {e}")
+
+
+if __name__ == "__main__":
+    main()
