@@ -10,6 +10,11 @@
 # Environment:
 #   MIN_IMAGE_AGE_DAYS=3     Skip when all local Grafana/Loki images are newer
 #   MONITORING_GIT_PULL=1    ff-only pull grafanaloki-app before deploy (default 0)
+#   MONITORING_PRUNE_AFTER_BUILD=1  Prune unused images + build cache right after
+#                           deploy (default 1; set 0 to keep intermediates).
+#                           The disk-cleanup timer runs Sun 03:08 while this
+#                           build runs Sun 05:30, so build intermediates would
+#                           otherwise pin ~10-15G until the NEXT Sunday prune.
 #   INFRA_MONITORING_APP_DIR Override path (default: $INFRA_HOME/grafanaloki-app)
 #
 # Install timer via: sudo ./manage-weekly-maintenance.sh install
@@ -51,7 +56,8 @@ Usage: $0 [--check|--force]
   --check    Report image ages and planned action only
   --force    Rebuild/redeploy even if local images are newer than the age gate
 
-Env: MIN_IMAGE_AGE_DAYS (default ${MIN_IMAGE_AGE_DAYS}), MONITORING_GIT_PULL=1
+ENV: MIN_IMAGE_AGE_DAYS (default ${MIN_IMAGE_AGE_DAYS}), MONITORING_GIT_PULL=1,
+     MONITORING_PRUNE_AFTER_BUILD=1
 Logs: $RUN_LOG
 EOF
   exit 1
@@ -174,6 +180,23 @@ maybe_git_pull() {
   infra_run_as_user "$RUN_AS" git -C "$APP_DIR" pull --ff-only
 }
 
+# After a rebuild, drop Buildah working containers and unused images/build
+# cache. This mirrors the weekly cleanup's Podman stage: podman build leaves
+# <hash>-tmp:latest intermediate images (multi-GB with Go toolchains) that
+# pin disk until the next cleanup run otherwise.
+prune_unused_images() {
+  if [[ "${MONITORING_PRUNE_AFTER_BUILD:-1}" != "1" ]]; then
+    return 0
+  fi
+  echo -e "${BLUE}→ Pruning unused images + build cache (post-build reclaim)...${NC}"
+  # Order matches cleanup-disk-space-weekly.sh: remove Buildah working
+  # containers first (they pin intermediate layers), then prune images.
+  run_podman system prune -f --build >/dev/null 2>&1 || true
+  run_podman image prune -a -f --build-cache >/dev/null 2>&1 || true
+  run_podman system prune -f >/dev/null 2>&1 || true
+  log_line PRUNE "unused images + build cache reclaimed"
+}
+
 main() {
   echo -e "${BLUE}Monitoring image update (min age ${MIN_IMAGE_AGE_DAYS}d)${NC}"
 
@@ -231,6 +254,10 @@ main() {
   fi
 
   maybe_git_pull
+
+  # Reclaim build intermediates on both success and deploy failure (trap on
+  # EXIT). Not installed on --check/skip paths, which never build.
+  trap prune_unused_images EXIT
 
   echo -e "${BLUE}→ Deploying via ${DEPLOY_SCRIPT}${NC}"
   if ! infra_run_as_user "$RUN_AS" bash "$DEPLOY_SCRIPT"; then

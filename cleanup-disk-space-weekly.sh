@@ -23,6 +23,9 @@
 #   16. /tmp hermes-agent-* workdirs (PR/catalog clone leftovers)
 #   17. /var/tmp Buildah + dnf leftovers (not covered by /tmp vacuum)
 #   18. INFRA_USER ~/.cache/trivy (vuln DB + fanal scan cache)
+#   19. /tmp mktemp-style workdirs (tmp.*) + bare *.git clones (newest-file age)
+#   20. INFRA_USER Grok agent-host-daemon sessions (age + newest cap)
+#   21. INFRA_USER Windsurf server bins (keep newest; never removes in-use)
 #
 # Hermes /tmp, /var/tmp Buildah+dnf, Trivy cache — host knobs live in
 #   ${INFRA_APP_DIR}/infra-env-helper.sh (defaults: infra-env-helper-shared.sh).
@@ -36,6 +39,24 @@
 #   TRIVY_CACHE_FANAL_RETENTION_DAYS     (~/.cache/trivy/fanal; 0 = force)
 #   One-shot env overrides still win for a single run. Persistent per-host
 #   values belong in infra-app, not in this script.
+#
+# /tmp mktemp-style workdirs + bare *.git clone trees:
+#   Hermes agent workdirs are also created under mktemp names (tmp.XXXX) and
+#   bare clones (hermes-agents-full.git) with the full agent layout inside —
+#   the hermes-agent-* pattern never matched them (observed ~4G pinned for a
+#   week on dedalo46).
+#   TMP_GLOB_WORKDIR_RETENTION_DAYS=7    (newest-file age gate; 0 = force)
+#   Gate is the age of the NEWEST file under the tree, not the top-level
+#   mtime: agents write deep inside without touching the top dir, so a plain
+#   mtime check could delete an active workdir.
+#
+# Grok agent sessions (~/.grok/agent-host-daemon/sessions, UUID dirs):
+#   GROK_SESSIONS_RETENTION_DAYS=30      (drop dirs older than N days; 0 = force)
+#   GROK_SESSIONS_KEEP_NEWEST=200        (cap: drop oldest beyond N newest)
+#
+# Windsurf remote-server bins (~/.windsurf-server/bin/<hash>, ~500MB each;
+# same stacking behavior as Cursor):
+#   WINDSURF_SERVER_BIN_KEEP_NEWEST=2    (keep N newest; never in-use hashes)
 #
 # Shell history shred (default on):
 #   WIPE_SHELL_HISTORY=1              (set 0 to skip)
@@ -485,6 +506,121 @@ clean_cursor_user_space() {
   echo ""
 }
 
+# Prune INFRA_USER Windsurf remote-server installs (same bin/<hash> layout as
+# Cursor; ~500MB each when updates stack).
+clean_windsurf_server() {
+  local home
+  home="$(infra_user_home)"
+  local server_root="${home}/.windsurf-server"
+  local bin_root="${server_root}/bin"
+  local bin_keep="${WINDSURF_SERVER_BIN_KEEP_NEWEST:-2}"
+
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [[ ! -d "$bin_root" ]]; then
+    echo "ℹ️  No Windsurf server bin dir at ${bin_root}, skipping..."
+    echo ""
+    return 0
+  fi
+
+  echo "📋 Windsurf server before cleanup (${INFRA_USER}):"
+  du_sh "$server_root"
+  echo ""
+  echo "🗑️  Cleaning old Windsurf server installs (${bin_root})..."
+  echo "  Keep newest ${bin_keep}; never remove in-use hashes"
+
+  local -A protected=()
+  local hash
+  while IFS= read -r hash; do
+    [[ -n "$hash" ]] && protected["$hash"]=1
+  done < <(cursor_in_use_server_hashes "$bin_root")
+  if [[ ${#protected[@]} -gt 0 ]]; then
+    echo "  In-use: ${!protected[*]}"
+  fi
+
+  local -a bin_dirs=()
+  mapfile -t bin_dirs < <(
+    find "$bin_root" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null \
+      | sort -nr | cut -d' ' -f2-
+  )
+  local idx removed_bins=0
+  for (( idx=0; idx<${#bin_dirs[@]}; idx++ )); do
+    hash="${bin_dirs[$idx]}"
+    if [[ -n "${protected[$hash]:-}" ]]; then
+      echo "  Keeping in-use: ${hash}"
+      continue
+    fi
+    if [[ "$idx" -lt "$bin_keep" ]]; then
+      echo "  Keeping newest: ${hash}"
+      continue
+    fi
+    local bin_size
+    bin_size="$(du -sh "${bin_root}/${hash}" 2>/dev/null | cut -f1 || echo '?')"
+    echo "  Removing old install (${bin_size}): ${hash}"
+    rm -rf "${bin_root}/${hash}" && removed_bins=$((removed_bins + 1)) || \
+      echo "  (failed to remove ${bin_root}/${hash})"
+  done
+  echo "  Removed ${removed_bins} old Windsurf server install(s)"
+  echo ""
+}
+
+# Age out INFRA_USER Grok agent-host-daemon session dirs (UUID-named trees
+# that grow without bound — 280 dirs / ~800M on dedalo46 after ~5 months).
+clean_grok_sessions() {
+  local home
+  home="$(infra_user_home)"
+  local sessions_root="${home}/.grok/agent-host-daemon/sessions"
+  local retention_days="${GROK_SESSIONS_RETENTION_DAYS:-30}"
+  local keep_newest="${GROK_SESSIONS_KEEP_NEWEST:-200}"
+  local removed=0
+
+  [[ "$retention_days" =~ ^[0-9]+$ ]] || retention_days=30
+  [[ "$keep_newest" =~ ^[0-9]+$ ]] || keep_newest=200
+
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [[ ! -d "$sessions_root" ]]; then
+    echo "ℹ️  No Grok sessions dir at ${sessions_root}, skipping..."
+    echo ""
+    return 0
+  fi
+
+  echo "📋 Grok agent-host-daemon sessions before cleanup:"
+  du_sh "$sessions_root"
+  echo "  Retention: >${retention_days} day(s) (0 = force), cap ${keep_newest} newest"
+  echo ""
+
+  # Session dirs are UUIDs with no sortable timestamp — age and cap by mtime.
+  while IFS= read -r -d '' session_dir; do
+    local session_size
+    session_size="$(du -sh "$session_dir" 2>/dev/null | cut -f1 || echo '?')"
+    echo "  Removing (${retention_days}d+, ${session_size}): $(basename "$session_dir")"
+    rm -rf "$session_dir" && removed=$((removed + 1)) || \
+      echo "  (failed to remove $session_dir)"
+  done < <(find_aged_entries "$sessions_root" "$retention_days" -type d)
+
+  local remaining
+  remaining="$(find "$sessions_root" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+  if [[ "$remaining" -gt "$keep_newest" ]]; then
+    local cap_removed=0 to_delete=$((remaining - keep_newest))
+    echo "🗑️  Capping Grok sessions at ${keep_newest} newest (dropping ${to_delete} oldest)..."
+    while IFS= read -r -d '' session_dir; do
+      local cap_size
+      cap_size="$(du -sh "$session_dir" 2>/dev/null | cut -f1 || echo '?')"
+      echo "  Removing oldest (${cap_size}): $(basename "$session_dir")"
+      rm -rf "$session_dir" && cap_removed=$((cap_removed + 1)) || \
+        echo "  (failed to remove $session_dir)"
+      [[ "$cap_removed" -ge "$to_delete" ]] && break
+    done < <(
+      find "$sessions_root" -mindepth 1 -maxdepth 1 -type d \
+        -printf '%T@ %p\0' 2>/dev/null | sort -z -n | cut -z -d' ' -f2-
+    )
+    echo "  Removed ${cap_removed} oldest session(s) to cap"
+  fi
+
+  echo "📋 Grok sessions after cleanup:"
+  du_sh "$sessions_root"
+  echo ""
+}
+
 # Prune old CodeQL run directories (itemdb/codeql/runs/<timestamp-id>/).
 clean_codeql_run_dirs() {
   local project_base="${1:?project base required}"
@@ -771,6 +907,64 @@ clean_hermes_tmp_workdirs() {
   if [[ "$found" -eq 0 ]]; then
     echo "  (none remaining)"
   fi
+  echo ""
+}
+
+# Age out mktemp-style /tmp workdirs (tmp.XXXX) and bare *.git clone trees.
+# These hold the same hermes-agent layout (SOUL.md, tools/, installs/) but
+# under mktemp names, so the hermes-agent-* pattern above never matched them.
+# Gate on the age of the NEWEST file under the tree rather than the top-level
+# mtime: agents write deep inside without touching the top dir, so a plain
+# mtime check could delete an active workdir.
+clean_tmp_glob_workdirs() {
+  local tmp_dir="${HERMES_TMP_WORKDIR_DIR:-/tmp}"
+  local retention_days="${TMP_GLOB_WORKDIR_RETENTION_DAYS:-7}"
+  local removed=0
+  local age_label=""
+
+  [[ "$retention_days" =~ ^[0-9]+$ ]] || retention_days=7
+
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [[ ! -d "$tmp_dir" ]]; then
+    echo "ℹ️  No tmp parent at ${tmp_dir}, skipping mktemp-workdir cleanup..."
+    echo ""
+    return 0
+  fi
+
+  echo "📋 /tmp mktemp-style workdirs before cleanup:"
+  local found=0
+  local entry
+  while IFS= read -r -d '' entry; do
+    found=1
+    du_sh "$entry"
+  done < <(
+    find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d \
+      \( -name 'tmp.*' -o -name '*.git' \) -print0 2>/dev/null
+  )
+  if [[ "$found" -eq 0 ]]; then
+    echo "  (none found)"
+    echo ""
+    return 0
+  fi
+  echo "  Retention: newest-file age > ${retention_days} day(s) (0 = force)"
+  echo ""
+
+  while IFS= read -r -d '' entry; do
+    age_label=""
+    if ! exceeds_day_retention "$entry" "$retention_days" age_label; then
+      echo "  Keeping (newest file ${age_label}d old): $(basename "$entry")"
+      continue
+    fi
+    local entry_size
+    entry_size="$(du -sh "$entry" 2>/dev/null | cut -f1 || echo '?')"
+    echo "  Removing (newest file ${age_label}d old, ${entry_size}): $(basename "$entry")"
+    rm -rf "$entry" && removed=$((removed + 1)) || \
+      echo "  (failed to remove $entry)"
+  done < <(
+    find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d \
+      \( -name 'tmp.*' -o -name '*.git' \) -print0 2>/dev/null
+  )
+  echo "  Removed ${removed} mktemp/git workdir(s)"
   echo ""
 }
 
@@ -1337,6 +1531,10 @@ clean_bun_tmp_native_leaks /tmp
 # Hermes agent PR/catalog clone trees under /tmp — directory trees, not files.
 clean_hermes_tmp_workdirs
 
+# mktemp-named agent workdirs (tmp.*) and bare *.git clones — same layout,
+# different names, missed by both patterns above (~4G observed on dedalo46).
+clean_tmp_glob_workdirs
+
 # Buildah/dnf leftovers live in /var/tmp; /tmp vacuum never sees them.
 clean_var_tmp_build_leftovers
 
@@ -1395,6 +1593,10 @@ echo ""
 
 # Cursor remote-server bins + agent-cli versions under INFRA_HOME (not root $HOME)
 clean_cursor_user_space
+
+# Windsurf server installs + Grok session trees under INFRA_HOME
+clean_windsurf_server
+clean_grok_sessions
 
 # Clean Rust/Cargo cache for INFRA_USER (sudo $HOME is /root — do not use it)
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -1627,10 +1829,13 @@ else
 fi
 echo "  • Bun /tmp native-library leaks pruned (retention ${BUN_TMP_NATIVE_RETENTION_MINUTES:-60}m, keep ${BUN_TMP_NATIVE_KEEP_NEWEST:-5} newest)"
 echo "  • /tmp/hermes-agent-* workdirs older than ${HERMES_TMP_WORKDIR_RETENTION_DAYS:-3}d removed"
+echo "  • /tmp tmp.* and *.git workdirs with newest-file age >${TMP_GLOB_WORKDIR_RETENTION_DAYS:-7}d removed"
 echo "  • /var/tmp Buildah leftovers >${VAR_TMP_BUILDAH_RETENTION_DAYS:-2}d and dnf-* >${VAR_TMP_DNF_RETENTION_DAYS:-3}d removed"
 echo "  • Cursor /tmp/cursor-sandbox-cache pruned (cargo-target + entries older than ${CURSOR_SANDBOX_CACHE_RETENTION_DAYS:-3}d)"
 echo "  • Cursor ~/.cursor-server bins kept newest ${CURSOR_SERVER_BIN_KEEP_NEWEST:-2}; agent-cli versions kept newest ${CURSOR_AGENT_VERSIONS_KEEP_NEWEST:-2}"
 echo "  • Cursor server logs >${CURSOR_SERVER_LOGS_RETENTION_DAYS:-7}d and ~/.cursor/projects/tmp-* >${CURSOR_PROJECT_TMP_RETENTION_DAYS:-3}d pruned"
+echo "  • Windsurf server bins kept newest ${WINDSURF_SERVER_BIN_KEEP_NEWEST:-2} (in-use hashes protected)"
+echo "  • Grok agent sessions aged >${GROK_SESSIONS_RETENTION_DAYS:-30}d / capped at ${GROK_SESSIONS_KEEP_NEWEST:-200} newest"
 echo "  • ${INFRA_USER} Cargo/rustup tmp cleaned (INFRA_HOME, not root \$HOME)"
 echo "  • ${INFRA_USER} npm _cacache cleaned; _npx aged >${NPM_NPX_RETENTION_DAYS:-14}d / keep newest ${NPM_NPX_KEEP_NEWEST:-5}"
 echo "  • Podman Buildah Storage containers pruned (--build, then --external separately), then unused images / build-cache / stopped containers"
@@ -1656,6 +1861,9 @@ echo "💡 Override CodeQL run retention: CODEQL_RUNS_RETENTION_DAYS=14 CODEQL_R
 echo "💡 Override Hermes memory backup cap: HERMES_MEMORY_BACKUP_KEEP=30 HERMES_MEMORY_BACKUP_RETENTION_DAYS=90 HERMES_MEMORY_BACKUP_MAX_BYTES=67108864 sudo $0"
 echo "💡 Override Alma/RHEL dated log retention: VAR_LOG_DATED_RETENTION_DAYS=14 sudo $0"
 echo "💡 Override npm _npx retention: NPM_NPX_RETENTION_DAYS=7 NPM_NPX_KEEP_NEWEST=3 sudo $0"
+echo "💡 Override mktemp-workdir retention: TMP_GLOB_WORKDIR_RETENTION_DAYS=3 sudo $0"
+echo "💡 Override Grok session retention: GROK_SESSIONS_RETENTION_DAYS=14 GROK_SESSIONS_KEEP_NEWEST=100 sudo $0"
+echo "💡 Override Windsurf keep: WINDSURF_SERVER_BIN_KEEP_NEWEST=1 sudo $0"
 echo "💡 Skip shell history shred: WIPE_SHELL_HISTORY=0 sudo $0"
 echo "💡 Shred passes: WIPE_SHELL_HISTORY_PASSES=3 sudo $0"
 echo "💡 User-space only (no sudo): $0 --user-space"
