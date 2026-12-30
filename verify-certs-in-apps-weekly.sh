@@ -3,8 +3,9 @@
 # Usage: ./verify-certs-in-apps-weekly.sh
 #
 # Checks per app:
-#   certs/              mode 0711
-#   certs/*.pem         modes and nginx ownership (UID/GID 101 in container namespace)
+#   certs/              mode 0711 (container nginx) or 0750 (INFRA_APP_CERT_HOST_OWNED)
+#   certs/*.pem         modes and nginx ownership (UID/GID 101 in container namespace),
+#                       or INFRA_USER ownership when the app is host-owned
 #   secrets/            mode 0750 or 0755
 #   secrets/secrets.env mode 0644, readable for --env-file
 #
@@ -140,7 +141,13 @@ for APP_DIR in "${!INFRA_APP_DOMAINS[@]}"; do
         echo -e "  ${RED}✗ Certs directory missing: $CERTS_DIR${NC}"
         ((ISSUES_FOUND++)) || true
     else
-        check_mode "$CERTS_DIR" "certs/" 711
+        host_owned=0
+        if [[ -n "${INFRA_APP_CERT_HOST_OWNED[$APP_DIR]:-}" ]]; then
+            host_owned=1
+            check_mode "$CERTS_DIR" "certs/" 750 711
+        else
+            check_mode "$CERTS_DIR" "certs/" 711
+        fi
         print_host_stat "$CERTS_DIR"
 
         for pem in fullchain.pem privkey.pem; do
@@ -157,7 +164,21 @@ for APP_DIR in "${!INFRA_APP_DOMAINS[@]}"; do
             else
                 check_mode "$pem_path" "privkey.pem" 600 400
             fi
-            print_container_stat "$pem_path"
+            if [[ "$host_owned" -eq 1 ]]; then
+                pem_owner=$(stat -c '%U' "$pem_path")
+                if [[ "$pem_owner" == "$INFRA_USER" ]]; then
+                    echo -e "    ${GREEN}✓ host-owned by $INFRA_USER${NC}"
+                else
+                    echo -e "    ${RED}✗ $pem owned by $pem_owner (expected $INFRA_USER for host TLS)${NC}"
+                    ((ISSUES_FOUND++)) || true
+                fi
+                if [[ ! -r "$pem_path" ]]; then
+                    echo -e "    ${RED}✗ $INFRA_USER cannot read $pem${NC}"
+                    ((ISSUES_FOUND++)) || true
+                fi
+            else
+                print_container_stat "$pem_path"
+            fi
         done
 
         if [[ -f "$CERTS_DIR/fullchain.pem" ]]; then

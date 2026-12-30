@@ -10,6 +10,8 @@ That includes domains, ports, certificate lists, SAN maps, app-to-domain maps, m
 
 Container runtime secrets stay in each **`../<service>-app/`** tree (`secrets/secrets.env`, `env.local`) because Podman loads them with `--env-file`. Those are not host configuration and do not belong in `../infra-app` or in this repo.
 
+A stock Hermes home (`~/.hermes`) is not a `*-app` container tree. Public Passport A2A and signed hooks still need a host TLS listener. Mark that home in `INFRA_APP_CERT_HOST_OWNED` so cert install leaves the PEMs readable by the deploy user, then run `./install-hermes-tls-ingress.sh`.
+
 ## Quick start (new host)
 
 ```bash

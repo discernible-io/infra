@@ -84,9 +84,11 @@ infra_ensure_assoc_array INFRA_POD_START_ENV
 #   INFRA_APP_NGINX[app_dir]=nginx-container
 #   INFRA_MONITOR_STACK_EXTRA[service]="container1 container2 …"
 #   INFRA_APP_CERT_EXTRA_PEMS[app_dir]="fullchain-alias.pem:privkey-alias.pem …"
+#   INFRA_APP_CERT_HOST_OWNED[app_dir]=1  # PEMs stay owned by INFRA_USER (stock Hermes TLS)
 infra_ensure_assoc_array INFRA_APP_NGINX
 infra_ensure_assoc_array INFRA_MONITOR_STACK_EXTRA
 infra_ensure_assoc_array INFRA_APP_CERT_EXTRA_PEMS
+infra_ensure_assoc_array INFRA_APP_CERT_HOST_OWNED
 
 infra_monitoring_restrict_enabled() {
   [[ "${INFRA_MONITORING_TCP_RESTRICT:-}" == "1" || "${INFRA_MONITORING_TCP_RESTRICT:-}" == "true" ]]

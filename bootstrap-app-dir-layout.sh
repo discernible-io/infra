@@ -23,6 +23,14 @@ bootstrap_app_dir() {
     local app_name
     app_name="$(basename "$app_dir")"
 
+    if [[ -n "${INFRA_APP_CERT_HOST_OWNED[$app_dir]:-}" ]]; then
+        mkdir -p "$app_dir/certs"
+        chmod 0750 "$app_dir/certs"
+        echo -e "${BLUE}=== $(basename "$app_dir") ===${NC}"
+        echo -e "  ${GREEN}✓ host-owned certs/ only (left Hermes home layout unchanged)${NC}"
+        return 0
+    fi
+
     if [[ ! -d "$app_dir" ]]; then
         mkdir -p "$app_dir"
         echo -e "${GREEN}✓ Created $app_dir${NC}"

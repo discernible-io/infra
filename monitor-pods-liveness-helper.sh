@@ -311,6 +311,34 @@ check_and_restart() {
     infra_uid="$(id -u "${INFRA_USER:-$(id -un)}" 2>/dev/null || echo "$(id -u)")"
     runtime_dir="${XDG_RUNTIME_DIR:-/run/user/${infra_uid}}"
 
+    # Host process (stock Hermes TLS): empty container or "host". Probe the port.
+    if [[ -z "$container_name" || "$container_name" == "host" ]]; then
+        if [[ -n "$port" ]] && python3 - "$port" <<'PY'
+import socket, sys
+s = socket.socket(); s.settimeout(1)
+try:
+    s.connect(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+        then
+            return 0
+        fi
+        log_message "ALERT: $service_name host listener on port ${port:-?} is down - initiating start"
+        if [[ -n "$start_script" && -f "$start_script" ]]; then
+            if SERVICE_NAME="$service_name" SERVICE_PORT="$port" bash "$start_script" "$service_name" "$port" >>"$LOG_FILE" 2>&1; then
+                log_message "SUCCESS: $service_name host start script returned OK"
+                return 0
+            fi
+            log_message "ERROR: host start script failed for $service_name ($start_script)"
+            return 1
+        fi
+        log_message "ERROR: $service_name host listener is down and no start script is configured"
+        return 1
+    fi
+
     if ! container_exists "$container_name"; then
         if [[ ! -d "$runtime_dir" ]]; then
             log_message "ERROR: User runtime missing ($runtime_dir); enable linger: sudo loginctl enable-linger ${INFRA_USER:-$(id -un)}"

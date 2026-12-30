@@ -52,6 +52,12 @@ declare -A INFRA_APP_CERT_EXTRA_PEMS=(
   ["${INFRA_HOME}/hermes-agents-app"]="fullchain-hermes.pem:privkey-hermes.pem"
 )
 
+# Stock Hermes TLS runs as the host user, not container nginx. Keep PEMs
+# owned by INFRA_USER so the user service can read privkey.pem.
+declare -A INFRA_APP_CERT_HOST_OWNED=(
+  ["${INFRA_HOME}/.hermes"]=1
+)
+
 # Extra containers for liveness / stack restart beyond name conventions.
 declare -A INFRA_MONITOR_STACK_EXTRA=(
   [cornelius]="hermes-cornelius hermes-cornelius-auth hermes-cornelius-nginx"

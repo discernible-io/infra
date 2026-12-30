@@ -2,8 +2,11 @@
 # Install Let's Encrypt certificates to app directories
 # Usage: sudo ./install-certs-to-apps.sh
 #
-# Installs domain-specific certificates to each app with correct permissions for nginx (UID 101)
-# Domain mappings come from infra-env-helper.sh (INFRA_APP_DOMAINS).
+# Installs domain-specific certificates to each app.
+# Container nginx apps: PEMs owned by nginx UID 101 in the Podman namespace.
+# Host-owned apps (INFRA_APP_CERT_HOST_OWNED): PEMs owned by INFRA_USER so a
+# user TLS proxy can read privkey.pem. Domain mappings come from
+# infra-env-helper.sh (INFRA_APP_DOMAINS).
 
 set -euo pipefail
 
@@ -44,6 +47,14 @@ restart_nginx_for_app() {
             echo -e "  ${GREEN}✓ Restarted $nginx${NC}"
         else
             echo -e "  ${YELLOW}⚠ Failed to restart $nginx (reload manually)${NC}"
+        fi
+    fi
+    if [[ -n "${INFRA_APP_CERT_HOST_OWNED[$app_dir]:-}" ]]; then
+        echo -e "  ${YELLOW}Restarting host TLS ingress...${NC}"
+        if infra_run_as_user "$INFRA_USER" systemctl --user restart hermes-tls-ingress.service >/dev/null 2>&1; then
+            echo -e "  ${GREEN}✓ Restarted hermes-tls-ingress.service${NC}"
+        else
+            echo -e "  ${YELLOW}⚠ Host TLS unit not running (install with ./install-hermes-tls-ingress.sh)${NC}"
         fi
     fi
 }
@@ -104,7 +115,12 @@ for APP_DIR in "${!INFRA_APP_DOMAINS[@]}"; do
         mkdir -p "$CERTS_DIR"
         echo -e "  ${GREEN}✓ Created $CERTS_DIR${NC}"
     fi
-    chmod 0711 "$CERTS_DIR" 2>/dev/null || true
+    if [[ -n "${INFRA_APP_CERT_HOST_OWNED[$APP_DIR]:-}" ]]; then
+        chmod 0750 "$CERTS_DIR" 2>/dev/null || true
+        chown "$INFRA_USER:$INFRA_USER" "$CERTS_DIR" 2>/dev/null || true
+    else
+        chmod 0711 "$CERTS_DIR" 2>/dev/null || true
+    fi
     
     # Copy certificates (always fullchain.pem + privkey.pem).
     # Optional extra basenames from ~/infra-app INFRA_APP_CERT_EXTRA_PEMS[app_dir]
@@ -169,22 +185,26 @@ for APP_DIR in "${!INFRA_APP_DOMAINS[@]}"; do
         fi
     done
 
-    # Set ownership via the deploy user's subuid namespace so that
-    # container UID 101 (nginx) owns the cert files.  Must run as
-    # INFRA_USER because rootless podman's subuid map belongs to that user.
-    user_uid="$(id -u "$INFRA_USER")"
-    if runuser -u "$INFRA_USER" -- env XDG_RUNTIME_DIR="/run/user/$user_uid" \
-         podman unshare chown ${NGINX_UID}:${NGINX_GID} \
-           "${chown_paths[@]}"; then
-        echo -e "  ${GREEN}✓ Set ownership to ${NGINX_UID}:${NGINX_GID} (via $INFRA_USER namespace)${NC}"
+    if [[ -n "${INFRA_APP_CERT_HOST_OWNED[$APP_DIR]:-}" ]]; then
+        echo -e "  ${GREEN}✓ Host-owned PEMs for $INFRA_USER (fullchain 0644, privkey 0600)${NC}"
     else
-        echo -e "  ${RED}✗ Podman unshare ownership failed for $APP_NAME${NC}" >&2
-        FAILED_APPS+=("$APP_NAME")
-        echo ""
-        continue
-    fi
+        # Set ownership via the deploy user's subuid namespace so that
+        # container UID 101 (nginx) owns the cert files.  Must run as
+        # INFRA_USER because rootless podman's subuid map belongs to that user.
+        user_uid="$(id -u "$INFRA_USER")"
+        if runuser -u "$INFRA_USER" -- env XDG_RUNTIME_DIR="/run/user/$user_uid" \
+             podman unshare chown ${NGINX_UID}:${NGINX_GID} \
+               "${chown_paths[@]}"; then
+            echo -e "  ${GREEN}✓ Set ownership to ${NGINX_UID}:${NGINX_GID} (via $INFRA_USER namespace)${NC}"
+        else
+            echo -e "  ${RED}✗ Podman unshare ownership failed for $APP_NAME${NC}" >&2
+            FAILED_APPS+=("$APP_NAME")
+            echo ""
+            continue
+        fi
 
-    echo -e "  ${GREEN}✓ Set permissions: fullchain* (0644), privkey* (0600)${NC}"
+        echo -e "  ${GREEN}✓ Set permissions: fullchain* (0644), privkey* (0600)${NC}"
+    fi
     
     # Display certificate info
     echo -e "  ${YELLOW}Certificate details:${NC}"
