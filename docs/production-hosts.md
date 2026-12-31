@@ -65,19 +65,11 @@ hosts.
 
 Document-only: apex HTTPS/cert health is a registrar concern. Do **not** rename or retire existing IdentyClaw / Discernible / Last Cradle hostnames in app configs.
 
-## openclaw-agents (OpenClaw agents, port 8443 on dedalo46)
+## agent ingress (retired on dedalo46)
 
-Shared nginx TLS ingress on **8443** on **dedalo46** (`identyclaw-agents-pod` /
-`openclaw-nginx`). Telegram Bot API webhooks only accept **80, 88, 443, or 8443**.
-Agent gateways are pod-internal (18789 / 18791 / 18793 / …). App dir:
-`~/openclaw-agents-app`. Repo: `~/openclaw-agents`.
-
-| Edge | Domain                    | Alma host  |
-|------|---------------------------|------------|
-| —    | andrew.dihola.io          | **dedalo46** |
-| —    | joe.dihola.io             | **dedalo46** |
-| —    | daniel.dihola.io          | **dedalo46** |
-| —    | identyclaw-concierge.identyclaw.com | **dedalo46** |
+**dedalo46** no longer runs OpenClaw or Hermes agent ingress. Ports **8443**,
+**10443**, and **7443** are blocked on that host. Agent stacks remain on other
+fleet machines (dedalo43 / dedalo47).
 
 The former dedalo43 agent nginx (9443; agent-a/b/c.identyclaw.com) was
 **retired 2026-12-17** — the rebuilt dedalo43 runs Hermes agents (Anna +
@@ -156,7 +148,6 @@ Bootstrap: `sudo ./setup-host-oneoff.sh`
 - **mintroot** — root.discernible.io:6443
 - **mintserver** — identyclaw.discernible.io:2443
 - **mintclient** — purchase.identyclaw.com:4443 (443→4443 redirect)
-- **hermes-agent** — identyclaw-concierge.identyclaw.com:8443 (Lemuel) + SAN hermes.dihola.io (Hermes Trimegisto)
 - **grafanaloki** — grafana46.discernible.io (host port 3335)
 
 Bootstrap: `sudo ./setup-host-oneoff.sh`
